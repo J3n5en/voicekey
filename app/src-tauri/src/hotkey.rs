@@ -106,6 +106,8 @@ struct Recorder {
 impl Shared {
     pub fn set_recording(&self, on: bool, hold: bool) -> u32 {
         let mut r = self.recorder.lock().unwrap();
+        // 钩子已完成本轮、控制器还没处理时，设置窗口失焦会再发一次取消；保留 id，结果才不会被丢掉。
+        if !on && !self.recording.load(Ordering::Relaxed) { return r.id; }
         let id = r.id.wrapping_add(1);
         *r = Recorder { id, hold, ..Recorder::default() };
         self.recording.store(on, Ordering::Release);
@@ -116,18 +118,10 @@ impl Shared {
         self.recorder.lock().unwrap().id == id
     }
 
-    pub fn window_input(&self, id: u32, code: u32, down: bool, mods: u8, symbol: Option<char>, tx: &UnboundedSender<HotEvent>) -> bool {
-        if !cfg!(windows) || (!(1..=254).contains(&code) && !pf::is_mouse_button(code)) { return false; }
-        let kind = if pf::modifier(code).is_some() { KeyKind::Modifier(down) } else if down { KeyKind::Down } else { KeyKind::Up };
-        let e = KeyEvent { kind, code, mods: mods & MOD_MASK, repeat: false, chars: symbol.filter(|c| !c.is_control()).map(|c| c.to_string()) };
-        self.capture(Some(id), tx, &e)
-    }
-
-    /// 原生钩子和设置窗口只共用一份临时状态；迟到的窗口事件不能绑定到下一轮。
-    pub fn capture(&self, id: Option<u32>, tx: &UnboundedSender<HotEvent>, e: &KeyEvent) -> bool {
+    fn capture(&self, tx: &UnboundedSender<HotEvent>, e: &KeyEvent) -> bool {
         if !self.recording.load(Ordering::Acquire) { return false; }
         let mut r = self.recorder.lock().unwrap();
-        if !self.recording.load(Ordering::Relaxed) || id.is_some_and(|id| id != r.id) { return false; }
+        if !self.recording.load(Ordering::Relaxed) { return false; }
         if e.repeat { return true; }
         if r.hold { record_hold(self, &mut r, tx, e) } else { record(self, &mut r, tx, e) }
     }
@@ -139,7 +133,7 @@ pub fn start(shared: Arc<Shared>, tx: UnboundedSender<HotEvent>) {
 }
 
 fn handle(sh: &Shared, st: &Arc<Mutex<State>>, tx: &UnboundedSender<HotEvent>, e: &KeyEvent) -> bool {
-    if sh.capture(None, tx, e) { return true; }
+    if sh.capture(tx, e) { return true; }
     if e.kind == KeyKind::Down && sh.picking.load(Ordering::Relaxed) {
         if let Some(k) = picking_key(e) {
             let _ = tx.send(HotEvent::Pick(k));
@@ -523,12 +517,27 @@ mod tests {
         let sh = Shared::default();
         sh.set_recording(true, false);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        assert!(sh.capture(None, &tx, &ev(KeyKind::Down, pf::MOUSE_BASE + 3, 0)));
+        assert!(sh.capture(&tx, &ev(KeyKind::Down, pf::MOUSE_BASE + 3, 0)));
         match rx.try_recv() {
             Ok(HotEvent::Recorded(_, Some(sc))) => assert_eq!(sc.code, pf::MOUSE_BASE + 3),
             other => panic!("unexpected: {other:?}"),
         }
         assert!(!sh.recording.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn cancelling_after_the_hook_finished_keeps_that_result() {
+        let sh = Shared::default();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let cancelled = sh.set_recording(true, false);
+        sh.set_recording(false, false);
+        assert!(!sh.is_current_recording(cancelled), "录制中途取消要作废本轮");
+        let id = sh.set_recording(true, false);
+        assert!(sh.capture(&tx, &ev(KeyKind::Down, pf::MOUSE_BASE + 3, 0)));
+        assert!(matches!(rx.try_recv(), Ok(HotEvent::Recorded(i, Some(_))) if i == id));
+        // 钩子已完成、控制器还没处理时窗口失焦，设置页会再发一次取消。
+        sh.set_recording(false, false);
+        assert!(sh.is_current_recording(id));
     }
 
     #[test]
@@ -545,49 +554,6 @@ mod tests {
         }
         assert!(handle(&sh, &st, &tx, &ev(KeyKind::Modifier(false), ctrl, 0)));
         assert!(matches!(rx.try_recv(), Ok(HotEvent::Recorded(_, Some(s))) if s.code == ctrl && s.mods == 0));
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn window_and_hook_share_one_recorder_and_only_complete_once() {
-        let sh = Shared::default();
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let id = sh.set_recording(true, false);
-        assert!(sh.capture(None, &tx, &ev(KeyKind::Modifier(true), 0xa3, pf::CTRL)));
-        assert!(sh.window_input(id, 0xa3, true, pf::CTRL, None, &tx));
-        assert!(sh.window_input(id, 0xa3, false, 0, None, &tx));
-        assert!(matches!(rx.try_recv(), Ok(HotEvent::Recorded(_, Some(s))) if s.code == 0xa3 && s.name == "右 Ctrl"));
-        assert!(!sh.window_input(id, 0x77, true, 0, None, &tx));
-        assert!(rx.try_recv().is_err());
-        let id = sh.set_recording(true, false);
-        assert!(sh.window_input(id, 0x77, true, 0, None, &tx));
-        assert!(matches!(rx.try_recv(), Ok(HotEvent::Recorded(_, Some(s))) if s.name == "F8"));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn switching_or_cancelling_discards_keys_from_the_previous_recording() {
-        let sh = Shared::default();
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let old = sh.set_recording(true, true);
-        sh.window_input(old, 0xa2, true, pf::CTRL, None, &tx);
-        sh.set_recording(false, false);
-        let tap = sh.set_recording(true, false);
-        sh.window_input(tap, 0xa1, true, pf::SHIFT, None, &tx);
-        let hold = sh.set_recording(true, true);
-        assert!(!sh.window_input(tap, 0xa1, false, 0, None, &tx));
-        assert!(!sh.window_input(old, 0xa2, false, 0, None, &tx));
-        sh.window_input(hold, 0xa3, true, pf::CTRL, None, &tx);
-        sh.window_input(hold, 0xa4, true, pf::CTRL | pf::ALT, None, &tx);
-        sh.window_input(hold, 0x41, false, pf::CTRL | pf::ALT, None, &tx);
-        assert!(rx.try_recv().is_err());
-        sh.window_input(hold, 0xa4, false, pf::CTRL, None, &tx);
-        assert!(matches!(rx.try_recv(), Ok(HotEvent::RecordedHold(id, Some(c))) if id == hold && c.codes == [0xa3, 0xa4]));
-        let next = sh.set_recording(true, false);
-        sh.window_input(next, 0x1b, true, 0, None, &tx);
-        assert!(matches!(rx.try_recv(), Ok(HotEvent::Recorded(id, None)) if id == next));
-        assert!(!sh.is_current_recording(hold));
         assert!(rx.try_recv().is_err());
     }
 

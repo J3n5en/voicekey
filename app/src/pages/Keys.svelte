@@ -14,12 +14,11 @@
   let target = $state<"tap" | "hold">("tap");
   const rec = (t: "tap" | "hold") => app.recording && target === t;
 
-  let recordingId = 0;
   let revision = 0;
   let pending = Promise.resolve();
   let error = $state("");
 
-  // WebView 的按下/松开不能越过开始或取消命令，尤其是只轻点一下的单修饰键。
+  // 开始和取消命令按顺序发出，取消不能越过尚未返回的开始。
   function enqueue(job: () => Promise<void>) {
     const current = revision;
     pending = pending.then(async () => { if (revision === current) await job(); }).catch(async () => {
@@ -39,7 +38,7 @@
     error = "";
     enqueue(async () => {
       const id = await call<number>("record_shortcut", { on, hold: t === "hold" });
-      if (revision === current) { recordingId = id; setRecordingId(id); }
+      if (revision === current) setRecordingId(id);
     });
   }
   const record = (t: "tap" | "hold") => setRecording(t, !rec(t));
@@ -53,34 +52,12 @@
       await pending;
       if (revision !== current) return;
     }
+    // 0xa3 是 Windows 虚拟键码 VK_RCONTROL；这个按钮只在 Windows 上显示。
     save({ tapShortcut: { code: 0xa3, mods: 0, name: "右 Ctrl" } });
-  }
-
-  const winModifiers: Record<string, number> = { ShiftLeft: 0xa0, ShiftRight: 0xa1, ControlLeft: 0xa2, ControlRight: 0xa3,
-    AltLeft: 0xa4, AltRight: 0xa5, MetaLeft: 0x5b, MetaRight: 0x5c };
-  function forward(e: KeyboardEvent | MouseEvent, down: boolean) {
-    if (mac || !app.recording) return;
-    let code: number;
-    let symbol: string | null = null;
-    if (e instanceof KeyboardEvent) {
-      if (e.isComposing || e.keyCode === 229) return;
-      code = winModifiers[e.code] ?? e.keyCode;
-      if (code < 1 || code > 254) return;
-      if (e.key.length === 1) symbol = e.key;
-    } else {
-      if (![1, 3, 4].includes(e.button)) return;
-      code = 0x10000 + (e.button === 1 ? 2 : e.button);
-    }
-    e.preventDefault();
-    e.stopPropagation();
-    if (e instanceof KeyboardEvent && e.repeat) return;
-    const mods = +e.ctrlKey | (+e.altKey << 1) | (+e.shiftKey << 2) | (+e.metaKey << 3);
-    enqueue(async () => { if (app.recording) await call("record_shortcut_input", { id: recordingId, code, down, mods, symbol }); });
   }
 </script>
 
-<svelte:window onkeydowncapture={(e) => forward(e, true)} onkeyupcapture={(e) => forward(e, false)}
-  onmousedowncapture={(e) => forward(e, true)} onmouseupcapture={(e) => forward(e, false)} onblur={cancel} />
+<svelte:window onblur={cancel} />
 
 <h2>快捷键</h2>
 <div class="sub">两种方式可同时使用；同一个修饰键也可以既长按又点按。也支持鼠标中键和侧键，录制时按一下即可。</div>
