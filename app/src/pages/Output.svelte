@@ -17,7 +17,7 @@
     <button class="sw" class:on={s.liveText} onclick={() => save({ liveText: !s.liveText })} aria-label="胶囊显示实时文字"></button>
   </div>
   <div class="row">
-    <div class="lbl">多渠道候选窗<small>{s.pickPanelStart === "remember" ? "首次收起，以后按最后一次手动收展的状态打开。" : s.pickPanelStart === "expanded" ? "每次新录音先显示候选列表。" : "每次新录音先显示小胶囊。"}录音中仍可随时切换。</small></div>
+    <div class="lbl">多渠道候选窗<small>{s.pickPanelStart === "remember" ? "首次展开，以后按最后一次手动收展的状态打开。" : s.pickPanelStart === "expanded" ? "每次新录音先显示候选列表。" : "每次新录音先显示小胶囊。"}录音中仍可随时切换，出结果待选择时自动展开。</small></div>
     <div class="segc" role="group" aria-label="多渠道候选窗开始方式">
       {#each panelModes as [mode, label]}
         <button type="button" class:on={s.pickPanelStart === mode} aria-pressed={s.pickPanelStart === mode} onclick={() => save({ pickPanelStart: mode })}>{label}</button>

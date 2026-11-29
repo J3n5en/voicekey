@@ -122,14 +122,11 @@ pub const NONE: &str = "none";
 #[serde(rename_all = "camelCase")]
 pub enum PickPanelStart {
     Collapsed,
-    Expanded,
     #[default]
+    Expanded,
     #[serde(other)]
     Remember,
 }
-
-// 老配置没有此字段：升级后沿用官方版每次展开的行为。新安装由 Settings::default 决定。
-fn legacy_pick_panel_start() -> PickPanelStart { PickPanelStart::Expanded }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -147,10 +144,9 @@ pub struct Settings {
     pub mic: String,
     /// 多渠道模式下同时识别的渠道（至少 2 个）
     pub multi: Vec<Channel>,
-    /// 仅在新多渠道会话开始时读取，不强制改变本轮的布局。
-    #[serde(default = "legacy_pick_panel_start")]
+    /// 仅在新多渠道会话开始时读取，不强制改变本轮的布局。新安装与缺此字段的老配置都默认展开。
     pub pick_panel_start: PickPanelStart,
-    /// 最近一次手动收展；自动上屏或取消后隐藏窗口不修改它。
+    /// 最近一次手动收展，从未手动收展时为展开；自动展开、自动上屏或取消后隐藏窗口不修改它。
     pick_panel_last_expanded: bool,
     /// 候选框上次选中的渠道，下次默认聚焦
     pub last_pick: Option<Channel>,
@@ -200,7 +196,7 @@ impl Default for Settings {
             mic: String::new(),
             multi: Channel::engines().into_iter().filter(|&c| c != Channel::WetypeOffline && c.login().is_none()).collect(),
             pick_panel_start: PickPanelStart::default(),
-            pick_panel_last_expanded: false,
+            pick_panel_last_expanded: true,
             last_pick: None,
             pick_counts: HashMap::new(),
             sound_enabled: false,
@@ -320,44 +316,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn existing_install_keeps_expanded_start_while_a_new_install_remembers() {
+    fn new_and_upgraded_installs_start_expanded() {
         let old: Settings = serde_json::from_str(r#"{"channel":"all","silenceStop":false}"#).unwrap();
-        assert_eq!(old.pick_panel_start, PickPanelStart::Expanded);
-        assert!(old.pick_starts_expanded());
         assert_eq!(old.channel, Channel::All);
         assert!(!old.silence_stop);
-        for s in [Settings::default(), serde_json::from_str(r#"{"pickPanelStart":"future"}"#).unwrap()] {
+        for s in [Settings::default(), old] {
+            assert_eq!(s.pick_panel_start, PickPanelStart::Expanded);
+            assert!(s.pick_starts_expanded());
+        }
+        // 「记住上次」在从未手动收展过时也先展开；未知取值回退到「记住上次」
+        for raw in [r#"{"pickPanelStart":"remember"}"#, r#"{"pickPanelStart":"future"}"#] {
+            let s: Settings = serde_json::from_str(raw).unwrap();
             assert_eq!(s.pick_panel_start, PickPanelStart::Remember);
-            assert!(!s.pick_starts_expanded());
+            assert!(s.pick_starts_expanded());
         }
     }
 
     #[test]
     fn fixed_layouts_override_but_do_not_erase_manual_choices() {
         let mut s = Settings::default();
-        assert!(s.note_pick_toggle(true));
-        assert!(!s.note_pick_toggle(true));
+        assert!(s.note_pick_toggle(false));
+        assert!(!s.note_pick_toggle(false));
         s.pick_panel_start = PickPanelStart::Collapsed;
         assert!(!s.pick_starts_expanded());
         s.pick_panel_start = PickPanelStart::Expanded;
-        assert!(s.note_pick_toggle(false));
         assert!(s.pick_starts_expanded());
         s.pick_panel_start = PickPanelStart::Remember;
         assert!(!s.pick_starts_expanded());
         s.note_pick_toggle(true);
+        assert!(s.pick_starts_expanded());
+        s.note_pick_toggle(false);
         let restored: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
-        assert!(restored.pick_starts_expanded());
+        assert_eq!(restored.pick_panel_start, PickPanelStart::Remember);
+        assert!(!restored.pick_starts_expanded());
     }
 
     #[test]
     fn an_open_settings_form_cannot_overwrite_a_newer_manual_choice() {
-        let mut s = Settings::default();
+        let mut s = Settings { pick_panel_start: PickPanelStart::Remember, ..Settings::default() };
         let mut old_form = s.clone();
-        s.note_pick_toggle(true);
+        s.note_pick_toggle(false);
         old_form.streaming = false;
         s.apply_settings_form(old_form);
         assert!(!s.streaming);
-        assert!(s.pick_starts_expanded());
+        assert!(!s.pick_starts_expanded());
     }
 
     #[test]

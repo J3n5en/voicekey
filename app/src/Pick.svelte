@@ -166,7 +166,7 @@
     {#if model.recording}<span class="rec"></span>{/if}
     <div class="wave"><Wave level={model.recording ? level : 0} idle={!model.recording} height={26} /></div>
     <span class="state">
-      {#if model.recording}录音中
+      {#if model.recording}聆听中 · 松开结束
       {:else if model.finalized?.state === "busy"}<span class="spinner"></span>LLM 融合定稿中 · 可手选
       {:else if model.finalized?.state === "failed"}<span class="err">LLM 定稿失败{model.finalized.note ? `，${model.finalized.note}` : "，请手动选择"}</span>
       {:else if model.finalized?.state === "skipped"}<span class="ok">● 已省去 LLM · 按回车上屏</span>

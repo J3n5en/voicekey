@@ -400,6 +400,8 @@ pub struct Ctl {
     sel_final: bool,
     /// 用户做过选择类操作。`user_picked` 会被 `last_pick` 预选置位，不能代替它
     manual: bool,
+    /// 上次推送时是否处于待选择；只在进入的那一刻自动展开，用户随后收起不再反复打开
+    awaiting_choice: bool,
     released_at: Option<Instant>,
     front: Option<pf::FrontApp>,
     last_emit: Instant,
@@ -479,6 +481,7 @@ pub fn spawn(app: AppHandle, qwen: Arc<QwenEngine>, rx: UnboundedReceiver<Msg>) 
         llm: LlmJob::default(),
         sel_final: false,
         manual: false,
+        awaiting_choice: false,
         released_at: None,
         front: None,
         last_emit: Instant::now(),
@@ -1346,6 +1349,8 @@ impl Ctl {
                 ui::pick_expand(&self.app, on, self.rows.len());
                 self.emit_rows_now();
                 let mut s = self.settings.write().unwrap();
+                // 有意直接 save、不走 update_settings：这里只记一个私有的收展状态，不必广播 settings、
+                // 重新应用热键或触发模型下载。设置页手里的旧表单回写时由 apply_settings_form 保留此值。
                 if s.note_pick_toggle(on) { s.save(); }
             }
             PickAction::Expand(_) => {}
@@ -1791,6 +1796,13 @@ impl Ctl {
 
     /// 布局切换立即同步，不必等下一帧转写才显示按钮或列表。
     fn emit_rows_now(&mut self) {
+        // 收起时选键不拦截：进入待选择就展开，键盘才能挑。自动展开不是手动偏好，不记入 note_pick_toggle。
+        let awaiting = self.mode == Mode::Pick && awaits_choice(self.recording, &self.rows, self.jev, self.finalized.as_ref());
+        if awaiting && !self.awaiting_choice && !self.hk.picking.load(Ordering::Relaxed) {
+            self.hk.picking.store(true, Ordering::Relaxed);
+            ui::pick_expand(&self.app, true, self.rows.len());
+        }
+        self.awaiting_choice = awaiting;
         self.last_emit = Instant::now();
         let model = Model {
             session: self.gen,
@@ -1841,11 +1853,45 @@ fn seal_slow_rows(rows: &mut [Row], segments: &mut [Segments]) {
     }
 }
 
+/// 与候选窗胶囊的「待选择」一致：录音、评选、LLM 定稿都不在途，至少一条定稿可挑，
+/// 且识别已全部结束（评选或定稿失败后不再等慢渠道）。
+fn awaits_choice(recording: bool, rows: &[Row], jev: JevState, finalized: Option<&FinalizedRow>) -> bool {
+    let llm = finalized.map(|f| f.state);
+    let failed = jev == JevState::Failed || llm == Some(LlmState::Failed);
+    !recording
+        && jev != JevState::Busy
+        && llm != Some(LlmState::Busy)
+        && rows.iter().any(|r| r.state == RowState::Final)
+        && (failed || !rows.iter().any(|r| matches!(r.state, RowState::Listen | RowState::Wait)))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{jev_finals, seal_slow_rows, JevConfig, PickProgress, Row, RowState, Segments, SelectionThreshold};
+    use super::{awaits_choice, jev_finals, seal_slow_rows, FinalizedRow, JevConfig, JevState, LlmState, PickProgress, Row, RowState, Segments, SelectionThreshold};
     use std::time::{Duration, Instant};
     use crate::settings::Channel;
+
+    #[test]
+    fn awaits_choice_only_once_nothing_automatic_is_left() {
+        let fin = |state| Some(FinalizedRow { state, ..FinalizedRow::idle() });
+        let done = [row(Channel::Doubao, RowState::Final, "a"), row(Channel::Qwen, RowState::Error, "x")];
+        let slow = [row(Channel::Doubao, RowState::Final, "a"), row(Channel::Qwen, RowState::Wait, "")];
+        let failed = [row(Channel::Doubao, RowState::Error, "x"), row(Channel::Qwen, RowState::Skip, "")];
+        let idle = JevState::Idle;
+        assert!(awaits_choice(false, &done, idle, None));
+        assert!(!awaits_choice(true, &done, idle, None));
+        assert!(!awaits_choice(false, &slow, idle, None));
+        assert!(!awaits_choice(false, &failed, idle, None));
+        assert!(!awaits_choice(false, &[], idle, None));
+        assert!(!awaits_choice(false, &done, JevState::Busy, None));
+        assert!(awaits_choice(false, &slow, JevState::Failed, None));
+        assert!(!awaits_choice(false, &failed, JevState::Failed, None));
+        assert!(!awaits_choice(false, &done, idle, fin(LlmState::Busy).as_ref()));
+        for s in [LlmState::Ready, LlmState::Skipped, LlmState::Failed] {
+            assert!(awaits_choice(false, &done, idle, fin(s).as_ref()));
+        }
+        assert!(awaits_choice(false, &slow, idle, fin(LlmState::Failed).as_ref()));
+    }
 
     #[test]
     fn only_layout_controls_are_active_while_folded() {
