@@ -79,11 +79,12 @@ class VoiceService : AccessibilityService() {
         return true
     }
 
-    fun editorEmpty(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
-        val im = inputMethod ?: return false
-        if (!im.currentInputStarted) return false
-        return im.currentInputConnection?.getSurroundingText(1, 1, 0)?.text?.isEmpty() == true
+    /** 输入连接里的正文是否为空；拿不到（Android 13 以下、无连接、取不到正文）时为 null */
+    fun editorEmpty(): Boolean? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        val im = inputMethod ?: return null
+        if (!im.currentInputStarted) return null
+        return im.currentInputConnection?.getSurroundingText(1, 1, 0)?.text?.isEmpty()
     }
 
     /** 上屏后发送：发送按钮常在有字后才出现，稍等重试；找不到再走输入框的发送动作或回车 */
