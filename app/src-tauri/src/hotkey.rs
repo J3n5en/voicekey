@@ -19,8 +19,8 @@ pub enum HotEvent {
     Cancel,
     Escape,
     Pick(Special),
-    Recorded(Option<Shortcut>),
-    RecordedHold(Option<Combo>),
+    Recorded(u32, Option<Shortcut>),
+    RecordedHold(u32, Option<Combo>),
 }
 
 #[derive(Default)]
@@ -68,10 +68,9 @@ pub struct Shared {
     pub config: RwLock<Config>,
     /// 候选面板打开时吞掉方向键/数字/回车/Esc
     pub picking: AtomicBool,
-    /// 设置里录制快捷键
-    pub recording: AtomicBool,
-    /// 录制目标是长按组合（否则为点按快捷键）
-    pub record_hold: AtomicBool,
+    /// 只有用户主动录制时才进入 recorder；正常输入不经过录制器。
+    recording: AtomicBool,
+    recorder: Mutex<Recorder>,
     /// 托盘「暂停监听」
     pub paused: AtomicBool,
 }
@@ -87,17 +86,45 @@ struct State {
     /// Windows：被吞掉、尚未重放的修饰键按下
     held_swallowed: bool,
     tapped: bool,
-    /// 录制：单独按下的修饰键（多个修饰键同时按下时为 None 且 multi=true）
-    rec_pending: Option<u32>,
-    rec_multi: bool,
-    /// 录制长按组合：当前按住的键、本轮按过的全部键
-    rec_held: Vec<(u32, String)>,
-    rec_peak: Vec<(u32, String)>,
     /// 组合长按：当前按住的修饰键与普通键
     held_mods: Vec<u32>,
     held_key: Option<u32>,
     chord_on: bool,
     chord_active: bool,
+}
+
+#[derive(Default)]
+struct Recorder {
+    id: u32,
+    hold: bool,
+    rec_pending: Option<u32>,
+    rec_multi: bool,
+    rec_held: Vec<(u32, String)>,
+    rec_peak: Vec<(u32, String)>,
+}
+
+impl Shared {
+    pub fn set_recording(&self, on: bool, hold: bool) -> u32 {
+        let mut r = self.recorder.lock().unwrap();
+        // 钩子已完成本轮、控制器还没处理时，设置窗口失焦会再发一次取消；保留 id，结果才不会被丢掉。
+        if !on && !self.recording.load(Ordering::Relaxed) { return r.id; }
+        let id = r.id.wrapping_add(1);
+        *r = Recorder { id, hold, ..Recorder::default() };
+        self.recording.store(on, Ordering::Release);
+        id
+    }
+
+    pub fn is_current_recording(&self, id: u32) -> bool {
+        self.recorder.lock().unwrap().id == id
+    }
+
+    fn capture(&self, tx: &UnboundedSender<HotEvent>, e: &KeyEvent) -> bool {
+        if !self.recording.load(Ordering::Acquire) { return false; }
+        let mut r = self.recorder.lock().unwrap();
+        if !self.recording.load(Ordering::Relaxed) { return false; }
+        if e.repeat { return true; }
+        if r.hold { record_hold(self, &mut r, tx, e) } else { record(self, &mut r, tx, e) }
+    }
 }
 
 pub fn start(shared: Arc<Shared>, tx: UnboundedSender<HotEvent>) {
@@ -106,10 +133,7 @@ pub fn start(shared: Arc<Shared>, tx: UnboundedSender<HotEvent>) {
 }
 
 fn handle(sh: &Shared, st: &Arc<Mutex<State>>, tx: &UnboundedSender<HotEvent>, e: &KeyEvent) -> bool {
-    if sh.recording.load(Ordering::Relaxed) {
-        let mut s = st.lock().unwrap();
-        return if sh.record_hold.load(Ordering::Relaxed) { record_hold(sh, &mut s, tx, e) } else { record(sh, &mut s, tx, e) };
-    }
+    if sh.capture(tx, e) { return true; }
     if e.kind == KeyKind::Down && sh.picking.load(Ordering::Relaxed) {
         if let Some(k) = picking_key(e) {
             let _ = tx.send(HotEvent::Pick(k));
@@ -336,10 +360,11 @@ fn picking_key(e: &KeyEvent) -> Option<Special> {
 }
 
 /// 录制下一次按键：单独点按一个修饰键，或按下 修饰键+键、F 键、鼠标中键/侧键；Esc 取消
-fn record(sh: &Shared, s: &mut State, tx: &UnboundedSender<HotEvent>, e: &KeyEvent) -> bool {
+fn record(sh: &Shared, s: &mut Recorder, tx: &UnboundedSender<HotEvent>, e: &KeyEvent) -> bool {
+    let id = s.id;
     let done = |sc: Option<Shortcut>| {
         sh.recording.store(false, Ordering::Relaxed);
-        let _ = tx.send(HotEvent::Recorded(sc));
+        let _ = tx.send(HotEvent::Recorded(id, sc));
     };
     match e.kind {
         KeyKind::Down => {
@@ -350,6 +375,7 @@ fn record(sh: &Shared, s: &mut State, tx: &UnboundedSender<HotEvent>, e: &KeyEve
                 done(Some(Shortcut { code: e.code, mods, name: pf::key_name(e) }));
             }
         }
+        KeyKind::Modifier(true) if s.rec_pending == Some(e.code) => {}
         KeyKind::Modifier(true) => {
             if s.rec_pending.is_none() && !s.rec_multi {
                 s.rec_pending = Some(e.code);
@@ -377,13 +403,13 @@ fn record(sh: &Shared, s: &mut State, tx: &UnboundedSender<HotEvent>, e: &KeyEve
 }
 
 /// 录制长按组合：按住一组键，松开任意一个时记录本轮按过的全部键；不合法则继续等待。Esc 取消
-fn record_hold(sh: &Shared, s: &mut State, tx: &UnboundedSender<HotEvent>, e: &KeyEvent) -> bool {
+fn record_hold(sh: &Shared, s: &mut Recorder, tx: &UnboundedSender<HotEvent>, e: &KeyEvent) -> bool {
     let is_mod = pf::modifier(e.code).is_some();
     match e.kind {
         KeyKind::Down if e.repeat => {}
         KeyKind::Down if s.rec_held.is_empty() && pf::special(e.code) == Some(Special::Escape) => {
             sh.recording.store(false, Ordering::Relaxed);
-            let _ = tx.send(HotEvent::RecordedHold(None));
+            let _ = tx.send(HotEvent::RecordedHold(s.id, None));
         }
         KeyKind::Down | KeyKind::Modifier(true) if is_mod == (e.kind != KeyKind::Down) => {
             if !s.rec_held.iter().any(|(c, _)| *c == e.code) {
@@ -395,6 +421,7 @@ fn record_hold(sh: &Shared, s: &mut State, tx: &UnboundedSender<HotEvent>, e: &K
             }
         }
         KeyKind::Up | KeyKind::Modifier(false) => {
+            if !s.rec_held.iter().any(|(c, _)| *c == e.code) { return true; }
             s.rec_held.retain(|(c, _)| *c != e.code);
             let mut peak = std::mem::take(&mut s.rec_peak);
             peak.sort_by_key(|(c, _)| pf::modifier(*c).is_none());
@@ -402,7 +429,7 @@ fn record_hold(sh: &Shared, s: &mut State, tx: &UnboundedSender<HotEvent>, e: &K
             if valid_hold(&codes) {
                 let name = peak.into_iter().map(|(_, n)| n).collect::<Vec<_>>().join(" + ");
                 sh.recording.store(false, Ordering::Relaxed);
-                let _ = tx.send(HotEvent::RecordedHold(Some(Combo { codes, name })));
+                let _ = tx.send(HotEvent::RecordedHold(s.id, Some(Combo { codes, name })));
             } else {
                 s.rec_peak = s.rec_held.clone();
             }
@@ -488,15 +515,88 @@ mod tests {
     #[test]
     fn records_mouse_button_as_tap_shortcut() {
         let sh = Shared::default();
-        sh.recording.store(true, Ordering::Relaxed);
-        let mut s = State::default();
+        sh.set_recording(true, false);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        assert!(record(&sh, &mut s, &tx, &ev(KeyKind::Down, pf::MOUSE_BASE + 3, 0)));
+        assert!(sh.capture(&tx, &ev(KeyKind::Down, pf::MOUSE_BASE + 3, 0)));
         match rx.try_recv() {
-            Ok(HotEvent::Recorded(Some(sc))) => assert_eq!(sc.code, pf::MOUSE_BASE + 3),
+            Ok(HotEvent::Recorded(_, Some(sc))) => assert_eq!(sc.code, pf::MOUSE_BASE + 3),
             other => panic!("unexpected: {other:?}"),
         }
         assert!(!sh.recording.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn cancelling_after_the_hook_finished_keeps_that_result() {
+        let sh = Shared::default();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let cancelled = sh.set_recording(true, false);
+        sh.set_recording(false, false);
+        assert!(!sh.is_current_recording(cancelled), "录制中途取消要作废本轮");
+        let id = sh.set_recording(true, false);
+        assert!(sh.capture(&tx, &ev(KeyKind::Down, pf::MOUSE_BASE + 3, 0)));
+        assert!(matches!(rx.try_recv(), Ok(HotEvent::Recorded(i, Some(_))) if i == id));
+        // 钩子已完成、控制器还没处理时窗口失焦，设置页会再发一次取消。
+        sh.set_recording(false, false);
+        assert!(sh.is_current_recording(id));
+    }
+
+    #[test]
+    fn recording_a_modifier_ignores_duplicate_down_and_autorepeat() {
+        let sh = Shared::default();
+        let st = Arc::new(Mutex::new(State::default()));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let ctrl = if cfg!(windows) { 0xa3 } else { 62 };
+        sh.set_recording(true, false);
+        let down = ev(KeyKind::Modifier(true), ctrl, pf::CTRL);
+        for e in [down.clone(), KeyEvent { repeat: true, ..down.clone() }, down] {
+            assert!(handle(&sh, &st, &tx, &e));
+            assert!(rx.try_recv().is_err());
+        }
+        assert!(handle(&sh, &st, &tx, &ev(KeyKind::Modifier(false), ctrl, 0)));
+        assert!(matches!(rx.try_recv(), Ok(HotEvent::Recorded(_, Some(s))) if s.code == ctrl && s.mods == 0));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn tap_shortcut_emits_one_tap_per_press_including_manual_stop() {
+        let k = (0..256).find(|&c| pf::is_function_key(c)).unwrap();
+        let sh = Shared::default();
+        sh.config.write().unwrap().tap = Some(Shortcut { code: k, mods: 0, name: "F".into() });
+        let st = Arc::new(Mutex::new(State::default()));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        for _ in 0..2 {
+            let down = ev(KeyKind::Down, k, 0);
+            assert!(handle(&sh, &st, &tx, &down));
+            assert!(matches!(rx.try_recv(), Ok(HotEvent::Tap)));
+            assert!(handle(&sh, &st, &tx, &KeyEvent { repeat: true, ..down }));
+            assert!(handle(&sh, &st, &tx, &ev(KeyKind::Up, k, 0)));
+            assert!(rx.try_recv().is_err(), "重复键和松开不能额外触发停录");
+        }
+    }
+
+    #[test]
+    fn same_modifier_toggles_and_unbound_mouse_or_typing_do_not() {
+        // Windows 的右 Ctrl / A，macOS 的右 Control / A。
+        let (ctrl, a) = if cfg!(windows) { (0xa3, 0x41) } else { (62, 0) };
+        let sh = Shared::default();
+        sh.config.write().unwrap().tap = Some(Shortcut { code: ctrl, mods: 0, name: "Ctrl".into() });
+        let st = Arc::new(Mutex::new(State::default()));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let step = |kind, code, mods| handle(&sh, &st, &tx, &ev(kind, code, mods));
+        for n in 0..2 {
+            step(KeyKind::Modifier(true), ctrl, pf::CTRL);
+            assert!(matches!(rx.try_recv(), Ok(HotEvent::Press)));
+            step(KeyKind::Modifier(false), ctrl, 0);
+            assert!(matches!(rx.try_recv(), Ok(HotEvent::Tap)));
+            if n == 0 {
+                // 鼠标移动和左右点击根本不进钩子；即使收到未绑定的侧键和普通键，也必须原样放行。
+                for key in [pf::MOUSE_BASE + 4, a] {
+                    assert!(!step(KeyKind::Down, key, 0));
+                    assert!(!step(KeyKind::Up, key, 0));
+                }
+                assert!(rx.try_recv().is_err());
+            }
+        }
     }
 
     #[test]
