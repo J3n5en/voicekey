@@ -222,10 +222,9 @@ fn microphones() -> Vec<String> {
 }
 
 #[tauri::command]
-fn record_shortcut(app: AppHandle, on: bool, hold: Option<bool>) {
-    let hk = &app.state::<AppState>().hk;
-    hk.record_hold.store(hold.unwrap_or(false), Ordering::Relaxed);
-    hk.recording.store(on, Ordering::Relaxed);
+fn record_shortcut(window: tauri::WebviewWindow, on: bool, hold: Option<bool>) -> Result<u32, String> {
+    if window.label() != "main" { return Err("只能在设置窗口录制快捷键".into()); }
+    Ok(window.state::<AppState>().hk.set_recording(on, hold.unwrap_or(false)))
 }
 
 #[tauri::command]
@@ -376,7 +375,7 @@ fn main() {
                 let st = w.state::<AppState>();
                 let _ = st.tx.send(Msg::Meter(false));
                 let _ = st.tx.send(Msg::CompareStop);
-                st.hk.recording.store(false, Ordering::Relaxed);
+                st.hk.set_recording(false, false);
             }
         })
         .build(tauri::generate_context!())
