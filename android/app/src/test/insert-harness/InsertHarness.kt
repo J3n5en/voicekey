@@ -70,6 +70,66 @@ fun main() {
         equal(emptyList<String>(), s.hud.infos)
     }
 
+    scenario("读回正文能看到刚提交的文字时不再写第二遍") {
+        val s = svc()
+        val link = Link(null)
+        s.link = link
+        equal(true, Inject.insert(s, null, "你好"))
+        equal(true, Inject.insert(s, null, "再见"))
+        equal("你好再见", link.body)
+        equal(null, ClipboardManager.primary)
+    }
+
+    scenario("连接落在别的应用上时不提交") {
+        val s = svc()
+        val target = box()
+        val link = Link("other-app")
+        s.focus = target
+        s.link = link
+        equal(true, Inject.insert(s, target, "你好"))
+        equal(0, link.commits)
+        equal(listOf("你好"), AccessibilityNodeInfo.writes)
+        equal(null, ClipboardManager.primary)
+    }
+
+    scenario("连接落在别的应用且输入框不接受整体写回时复制并提示") {
+        val s = svc()
+        val target = box().apply { acceptsText = false }
+        val link = Link("other-app")
+        s.focus = target
+        s.link = link
+        equal(false, Inject.insert(s, target, "你好"))
+        equal(0, link.commits)
+        equal("你好", ClipboardManager.primary)
+        equal(1, s.hud.infos.size)
+    }
+
+    scenario("连接读得回正文但提交没进去时复制并提示") {
+        val s = svc()
+        val target = box().apply { acceptsText = false }
+        val link = Link(null, acceptsCommit = false)
+        s.focus = target
+        s.link = link
+        equal(false, Inject.insert(s, target, "你好"))
+        equal(1, link.commits)
+        equal("你好", ClipboardManager.primary)
+        equal(1, s.hud.infos.size)
+    }
+
+    scenario("占位文字当正文且读不到真实正文时不整体写回") {
+        val s = svc()
+        val target = box("说点什么…").apply {
+            textSelectionStart = -1
+            textSelectionEnd = -1
+        }
+        val link = Link(null)
+        s.focus = target
+        s.link = link
+        equal(true, Inject.insert(s, target, "你好"))
+        equal(emptyList<String>(), AccessibilityNodeInfo.writes)
+        equal("你好", link.body)
+    }
+
     scenario("焦点已经换了输入框，结果落到新输入框") {
         val s = svc()
         val old = box(alive = false)
@@ -81,14 +141,14 @@ fun main() {
         equal(listOf("你好"), AccessibilityNodeInfo.writes)
     }
 
-    scenario("输入框不接受整体写回且连接已过期时不静默丢弃") {
+    scenario("读不回正文（应用不支持或连接已收回）时按已提交处理，不重复粘贴") {
         val s = svc()
         val target = box().apply { acceptsText = false }
         s.focus = target
         s.link = Link("app", stale = true)
-        equal(false, Inject.insert(s, target, "你好"))
-        equal("你好", ClipboardManager.primary)
-        equal(1, s.hud.infos.size)
+        equal(true, Inject.insert(s, target, "你好"))
+        equal(emptyList<String>(), AccessibilityNodeInfo.writes)
+        equal(null, ClipboardManager.primary)
     }
 
     scenario("连续两次识别都上屏") {

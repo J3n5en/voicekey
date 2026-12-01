@@ -4,6 +4,7 @@ package j3.voicekey
 
 import android.content.ClipboardManager
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.SurroundingText
 
 class Hud {
     val errors = mutableListOf<String>()
@@ -19,20 +20,37 @@ class Hud {
 }
 
 /**
- * 假输入连接。stale 表示系统已把 IME 焦点收走：提交被静默丢弃，调用方拿不到失败信号。
+ * 假输入连接。stale 表示系统已把 IME 焦点收走：提交被静默丢弃，调用方拿不到失败信号；
+ * readable = false 表示应用不实现读回正文（微信一类）。
  *
  * Fake input connection. stale models IME focus already taken away: the commit is dropped
- * silently and the caller gets no failure signal.
+ * silently and the caller gets no failure signal. readable = false models an app that does
+ * not implement surrounding-text read-back.
  */
-class Link(val app: String?, var body: String = "", var cursor: Int = 0, var stale: Boolean = false) {
+class Link(
+    override val app: String?,
+    var body: String = "",
+    var cursor: Int = 0,
+    var stale: Boolean = false,
+    var readable: Boolean = true,
+    /** 应用悄悄丢掉这次提交（例如只读输入框）；读回正文能看出没进去 */
+    var acceptsCommit: Boolean = true,
+) : Editor {
     var commits = 0
         private set
 
-    fun commit(text: String) {
+    override fun commit(text: String) {
         commits++
-        if (stale) return
+        if (stale || !acceptsCommit) return
         body = body.substring(0, cursor) + text + body.substring(cursor)
         cursor += text.length
+    }
+
+    override fun surrounding(around: Int): SurroundingText? {
+        if (!readable || stale) return null
+        val from = (cursor - around).coerceAtLeast(0)
+        val to = (cursor + around).coerceAtMost(body.length)
+        return SurroundingText(body.substring(from, to), cursor - from, cursor - from)
     }
 }
 
@@ -48,12 +66,7 @@ class VoiceService {
 
     fun editorEmpty() = empty
 
-    /** 只要有连接对象就返回“成功”，系统静默丢弃时也一样 */
-    fun commit(text: String): Boolean {
-        val l = link ?: return false
-        l.commit(text)
-        return true
-    }
+    fun editor() = link
 
     @Suppress("UNCHECKED_CAST")
     fun <T> getSystemService(cls: Class<T>): T = when (cls) {
