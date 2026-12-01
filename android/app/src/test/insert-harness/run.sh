@@ -11,7 +11,11 @@ if [ -z "$kc" ]; then
     echo "需要 kotlinc（可用 KOTLINC=/path/to/kotlinc 指定）" >&2
     exit 1
 fi
-kc=$(readlink -f "$kc")
+# macOS 的 readlink 没有 -f，这里自己拼绝对路径
+case $kc in
+/*) ;;
+*) kc=$(cd "$(dirname "$kc")" && pwd)/$(basename "$kc") ;;
+esac
 lib=$(cd "$(dirname "$kc")/../lib" && pwd)
 bin=${JAVA_HOME:+$JAVA_HOME/bin/}
 
