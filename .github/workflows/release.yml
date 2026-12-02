@@ -4,6 +4,13 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      version_name:
+        description: '测试包 versionName（留空用默认；只影响手动触发的构建）'
+        required: false
+      version_code:
+        description: '测试包 versionCode，需大于已装版本才能覆盖安装（留空用默认）'
+        required: false
 
 permissions:
   contents: write
@@ -148,6 +155,9 @@ jobs:
             echo "CODE=$CODE" >> "$GITHUB_ENV"
           else
             VER="0.0.0"
+            # 手动触发时可以给测试包一个能覆盖安装的版本；也便于用户确认装的是哪个包
+            if [[ -n "${{ inputs.version_name }}" ]]; then VER="${{ inputs.version_name }}"; fi
+            if [[ -n "${{ inputs.version_code }}" ]]; then CODE="${{ inputs.version_code }}"; fi
           fi
           echo "VER=$VER" >> "$GITHUB_ENV"
 
@@ -179,6 +189,8 @@ jobs:
           PROPS=""
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             PROPS="-PvkVersionCode=$CODE -PvkVersionName=$VER -PvkRequireSigning=true"
+          elif [[ -n "${CODE:-}" ]]; then
+            PROPS="-PvkVersionCode=$CODE -PvkVersionName=$VER"
           fi
           android/build-rust.sh
           cd android && ./gradlew :app:assembleRelease --no-daemon $PROPS
