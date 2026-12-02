@@ -281,6 +281,44 @@ private fun Screen(tick: Int, refresh: () -> Unit) {
             OutlinedTextField(trial, { trial = it }, Modifier.fillMaxWidth(), placeholder = { Text("点这里，然后长按${holdName}说话") }, minLines = 3)
         }
 
+        Section("上屏诊断") {
+            var diag by remember { mutableStateOf(p.diag) }
+            Toggle(
+                "记录上屏诊断",
+                if (diag) "每次上屏在屏幕顶部显示状态，并记下最近 ${Diag.KEEP} 次" else "默认关闭。说不进字时打开它，再去说一句，回来截图这里的状态",
+                diag,
+            ) {
+                diag = it
+                p.diag = it
+                if (!it) Diag.clear()
+            }
+            if (diag) {
+                val log = remember(tick, diag) { Diag.lines() }
+                Hint("settext:ok 整体写回成功；commit:readback:ok 读回正文确认落字；commit:selection:ok 编辑器回报选区变化确认落字；commit:unknown 两种信号都没来；commit:finish 焦点已离开；以 :clipboard 结尾表示只复制到了剪贴板。sel/fin 是两类信号累计次数。")
+                if (log.isEmpty()) {
+                    Hint("还没有记录：去任意输入框说一句话再回来。")
+                } else {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            log.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton({
+                            ctx.getSystemService(ClipboardManager::class.java)
+                                .setPrimaryClip(ClipData.newPlainText("VoiceKey", log.joinToString("\n")))
+                            Toast.makeText(ctx, "已复制诊断记录", Toast.LENGTH_SHORT).show()
+                        }) { Text("复制记录") }
+                        TextButton({ Diag.clear() }) { Text("清空") }
+                    }
+                }
+            }
+        }
+
         Section("关于与更新") { UpdateSection() }
 
         Hint("本项目通过分析输入法客户端协议实现，仅供学习与个人使用；语音会发送到所选厂商的服务器（离线渠道除外）。")
