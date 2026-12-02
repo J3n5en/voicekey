@@ -286,3 +286,55 @@ pub fn worker_main() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
     (args.len() >= 3 && args[1] == "--offline-worker").then(|| voicekey_hanbao::run_worker(&args[2], &dir().to_string_lossy()))
 }
+
+fn exit_when_orphaned() {}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const CHILD: &str = "VOICEKEY_TEST_ORPHAN_CHILD";
+
+    fn alive(pid: &str) -> bool {
+        Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    }
+
+    /// worker_exits_when_parent_dies 拉起的子进程：主线程卡住不读 stdin，模拟卡在引擎调用里的 worker
+    #[test]
+    fn orphan_child() {
+        if std::env::var_os(CHILD).is_none() {
+            return;
+        }
+        super::exit_when_orphaned();
+        println!("orphan-ready");
+        std::thread::sleep(Duration::from_secs(20));
+    }
+
+    #[test]
+    fn worker_exits_when_parent_dies() {
+        // 中间父进程 sh 拉起子进程，子进程装好守护后被 SIGKILL 掉父进程，变成孤儿
+        let mut sh = Command::new("sh")
+            .arg("-c")
+            .arg(r#""$0" offline::tests::orphan_child --exact --nocapture 2>/dev/null & echo $!; wait"#)
+            .arg(std::env::current_exe().unwrap())
+            .env(CHILD, "1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(sh.stdout.take().unwrap()).lines();
+        let pid = out.next().unwrap().unwrap().trim().to_string();
+        assert!(out.any(|l| l.unwrap().contains("orphan-ready")));
+        sh.kill().unwrap();
+        sh.wait().unwrap();
+        let start = Instant::now();
+        while alive(&pid) && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if alive(&pid) {
+            let _ = Command::new("kill").args(["-9", &pid]).status();
+            panic!("父进程退出 5 秒后子进程 {pid} 仍在运行");
+        }
+    }
+}
