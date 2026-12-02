@@ -77,10 +77,14 @@ class Typer(private val node: AccessibilityNodeInfo) {
 class Outcome(val path: String, val landed: Boolean, val app: String? = null)
 
 object Inject {
+    /** 提交后等编辑器回报信号的窗口；超时又读不回正文，就按无法确认处理 */
+    const val WINDOW_MS = 200L
+
     /**
      * 上屏顺序按“这条路这次能不能验证”排：正文可确认时先整体写回，它不经过输入连接，连接过期也照样落地；
-     * 正文确认不了（占位文字、控件树被隐藏）才经输入连接提交，提交后读回正文核对；
-     * 读不回就只把结论记进诊断，不动剪贴板也不提示。结果经 done 回调给出。
+     * 正文确认不了（占位文字、控件树被隐藏）才经输入连接提交，提交后先读回正文核对，
+     * 读不回再等编辑器回报选区变化（Android 13+ 无障碍输入法会话）；都拿不到就复制并提示，绝不静默。
+     * 结果经 done 回调给出，因为等信号是异步的。
      */
     fun insert(svc: VoiceService, node: AccessibilityNodeInfo?, text: String, done: (Outcome) -> Unit = {}) {
         // 焦点已经换了输入框就用新的那个：结果得落在用户眼前这个框里
@@ -95,13 +99,22 @@ object Inject {
         if (editor == null || (owner != null && editor.app != null && editor.app != owner)) {
             return rescue(svc, target, text, Outcome("commit:skip", false, owner), done)
         }
+        val selections = svc.selections
+        val finishes = svc.finishes
         editor.commit(text)
         val around = editor.surrounding(text.length + 1)
         when {
             around != null && landed(around, text) ->
                 settle(svc, text, Outcome("commit:readback:ok", true, editor.app), done)
             around != null -> rescue(svc, target, text, Outcome("commit:readback:miss", false, editor.app), done)
-            else -> settle(svc, text, Outcome("commit:unknown", false, editor.app), done)
+            else -> svc.later(WINDOW_MS) {
+                when {
+                    svc.selections != selections ->
+                        settle(svc, text, Outcome("commit:selection:ok", true, editor.app), done)
+                    svc.finishes != finishes -> rescue(svc, target, text, Outcome("commit:finish", false, editor.app), done)
+                    else -> rescue(svc, target, text, Outcome("commit:unknown", false, editor.app), done)
+                }
+            }
         }
     }
 
@@ -112,13 +125,15 @@ object Inject {
 
     /**
      * 前面没能把文字写进输入框：粘贴能用就用，用不了才复制到剪贴板并给出提示。
+     * 无法确认（unknown）时不粘贴，免得同一句话落两遍。
      */
     private fun rescue(svc: VoiceService, target: AccessibilityNodeInfo?, text: String, outcome: Outcome, done: (Outcome) -> Unit) {
-        if (target != null && target.refresh() && target.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
+        val doubt = outcome.path == "commit:unknown"
+        if (!doubt && target != null && target.refresh() && target.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
             return settle(svc, text, Outcome("${outcome.path}:paste", true, outcome.app), done)
         }
         svc.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("VoiceKey", text))
-        svc.hud.info("已复制，长按输入框粘贴")
+        svc.hud.info(if (doubt) "没能确认是否已输入，已复制到剪贴板" else "已复制，长按输入框粘贴")
         settle(svc, text, Outcome("${outcome.path}:clipboard", false, outcome.app), done)
     }
 
