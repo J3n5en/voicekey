@@ -158,6 +158,7 @@ jobs:
             # 手动触发时可以给测试包一个能覆盖安装的版本；也便于用户确认装的是哪个包
             if [[ -n "${{ inputs.version_name }}" ]]; then VER="${{ inputs.version_name }}"; fi
             if [[ -n "${{ inputs.version_code }}" ]]; then CODE="${{ inputs.version_code }}"; fi
+            if [[ -n "${CODE:-}" ]]; then echo "CODE=$CODE" >> "$GITHUB_ENV"; fi
           fi
           echo "VER=$VER" >> "$GITHUB_ENV"
 
