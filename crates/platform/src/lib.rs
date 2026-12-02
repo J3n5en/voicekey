@@ -11,8 +11,17 @@ use win as imp;
 
 mod volume;
 
-pub use imp::{caret, copy, front_app, has_text_target, inject_key, paste, secure_input, start_hook, FrontApp};
+pub use imp::{caret, copy, copy_output, front_app, has_text_target, inject_key, paste, secure_input, start_hook, FrontApp};
 pub use volume::OutputVolumeDucker;
+
+/// 借剪贴板粘贴之后，剪贴板里留下什么。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterPaste {
+    /// 恢复粘贴前的内容。
+    Restore,
+    /// 留下刚上屏的文字，不再恢复。
+    KeepText,
+}
 
 pub const CTRL: u8 = 1;
 pub const ALT: u8 = 2;

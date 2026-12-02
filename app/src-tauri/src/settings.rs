@@ -179,6 +179,8 @@ pub struct Settings {
     pub strip_punctuation: bool,
     /// 识别不到输入位置时仍直接粘贴（不只复制）；默认关闭，可能贴到错误位置
     pub force_paste_without_target: bool,
+    /// 上屏同时把本轮定稿留在剪贴板；默认关闭。关闭时借用剪贴板粘贴后会恢复原内容。
+    pub copy_output: bool,
 }
 
 impl Default for Settings {
@@ -214,6 +216,7 @@ impl Default for Settings {
             history_limit: HISTORY_LIMIT_DEFAULT,
             strip_punctuation: false,
             force_paste_without_target: false,
+            copy_output: false,
         }
     }
 }
@@ -390,6 +393,7 @@ mod tests {
         assert_eq!(s.history_limit, 20);
         assert!(!s.strip_punctuation);
         assert!(!s.force_paste_without_target);
+        assert!(!s.copy_output);
     }
 
     #[test]
@@ -399,6 +403,16 @@ mod tests {
         assert_eq!(v["forcePasteWithoutTarget"], true);
         let back: Settings = serde_json::from_value(v).unwrap();
         assert!(back.force_paste_without_target);
+    }
+
+    #[test]
+    fn copy_output_defaults_off_and_round_trips() {
+        assert!(!Settings::default().copy_output);
+        let s = Settings { copy_output: true, ..Settings::default() };
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["copyOutput"], true);
+        let back: Settings = serde_json::from_value(v).unwrap();
+        assert!(back.copy_output);
     }
 
     #[test]

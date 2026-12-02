@@ -227,13 +227,13 @@ pub(crate) fn type_text(text: &str) {
 /// Windows 用于重放被吞掉的修饰键；macOS 不吞修饰键，无需重放
 pub fn inject_key(_code: u32, _down: bool) {}
 
-/// 借剪贴板 + ⌘V 上屏，随后恢复原剪贴板（保留所有类型）。
+/// 借剪贴板 + ⌘V 上屏。`Restore` 随后恢复原剪贴板（保留所有类型）；`KeepText` 把这次写入留下。
 /// 调用方多在 tokio 常驻线程上，没有 autorelease pool 兜底，需自行包裹，否则备份的剪贴板数据永不释放。
-pub fn paste(text: &str) {
-    objc2::rc::autoreleasepool(|_| paste_inner(text));
+pub fn paste(text: &str, after: crate::AfterPaste) {
+    objc2::rc::autoreleasepool(|_| paste_inner(text, after));
 }
 
-fn paste_inner(text: &str) {
+fn paste_inner(text: &str, after: crate::AfterPaste) {
     use objc2::runtime::ProtocolObject;
     use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting};
     use objc2_foundation::{NSArray, NSString};
@@ -241,6 +241,7 @@ fn paste_inner(text: &str) {
         let pb = NSPasteboard::generalPasteboard();
         let saved: Vec<_> = pb
             .pasteboardItems()
+            .filter(|_| after == crate::AfterPaste::Restore)
             .map(|items| {
                 items
                     .iter()
@@ -378,6 +379,11 @@ pub fn copy(text: &str) {
         // NSPasteboardTypeString 是 Objective-C extern static，新版 rustc 要求在 unsafe 中访问
         pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
     });
+}
+
+/// 定稿留在剪贴板。macOS 与 `copy` 相同，只写一次。
+pub fn copy_output(text: &str) {
+    copy(text);
 }
 
 unsafe fn bounds_for(el: Ref, range: Ref) -> Option<CGRect> {

@@ -32,4 +32,8 @@
     <div class="lbl">无输入位置时也强制上屏<small>开启后即使识别不到输入框也会直接粘贴，可能贴到错误位置，默认关闭</small></div>
     <button class="sw" class:on={s.forcePasteWithoutTarget} onclick={() => save({ forcePasteWithoutTarget: !s.forcePasteWithoutTarget })} aria-label="无输入位置时也强制上屏"></button>
   </div>
+  <div class="row">
+    <div class="lbl">上屏同时复制到剪贴板<small>上屏后把本轮定稿留在剪贴板，可再次粘贴；默认关闭，关闭时借用剪贴板粘贴后会恢复原内容</small></div>
+    <button class="sw" class:on={s.copyOutput} onclick={() => save({ copyOutput: !s.copyOutput })} aria-label="上屏同时复制到剪贴板"></button>
+  </div>
 </div>

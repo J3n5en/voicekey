@@ -156,15 +156,15 @@ pub(crate) fn type_text(text: &str) {
     send(&inputs);
 }
 
-/// 借剪贴板 + Ctrl+V 上屏，随后恢复原剪贴板（文本/图片）。两次写入都带
-/// ExcludeClipboardContentFromMonitorProcessing 标记，不进系统剪贴板历史与云同步
-pub fn paste(text: &str) {
+/// 借剪贴板 + Ctrl+V 上屏。`Restore` 随后恢复原剪贴板（文本/图片）；`KeepText` 把这次写入留下。
+/// 写入带 ExcludeClipboardContentFromMonitorProcessing 标记，不进系统剪贴板历史与云同步。
+pub fn paste(text: &str, after: crate::AfterPaste) {
     let Ok(mut cb) = arboard::Clipboard::new() else {
         type_text(text);
         return;
     };
-    let saved_text = cb.get_text().ok();
-    let saved_image = if saved_text.is_none() { cb.get_image().ok() } else { None };
+    let saved_text = if after == crate::AfterPaste::Restore { cb.get_text().ok() } else { None };
+    let saved_image = if after == crate::AfterPaste::Restore && saved_text.is_none() { cb.get_image().ok() } else { None };
     if cb.set().exclude_from_monitoring().text(text).is_err() {
         type_text(text);
         return;
@@ -279,6 +279,13 @@ fn class_name(h: HWND) -> String {
 pub fn copy(text: &str) {
     if let Ok(mut cb) = arboard::Clipboard::new() {
         let _ = cb.set_text(text);
+    }
+}
+
+/// 定稿留在剪贴板：排除系统剪贴板历史与云同步，只写一次。
+pub fn copy_output(text: &str) {
+    if let Ok(mut cb) = arboard::Clipboard::new() {
+        let _ = cb.set().exclude_from_monitoring().text(text);
     }
 }
 
