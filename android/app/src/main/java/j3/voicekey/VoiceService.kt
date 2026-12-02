@@ -13,6 +13,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.SurroundingText
 
 /** 不占用输入法：无障碍服务找到当前输入框写入文字，提供悬浮球与长按按键（默认音量下键，可自定义组合）触发 */
 class VoiceService : AccessibilityService() {
@@ -69,14 +70,25 @@ class VoiceService : AccessibilityService() {
     /** 微信等会对无障碍隐藏控件树，拿不到输入框时以键盘是否弹出为准 */
     fun typing(): Boolean = focusedInput() != null || windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
 
-    /** 微信等拿不到输入框节点时，经系统给无障碍服务的输入连接提交文字（Android 13+） */
-    fun commit(text: String): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
-        val im = inputMethod ?: return false
-        if (!im.currentInputStarted) return false
-        val ic = im.currentInputConnection ?: return false
-        ic.commitText(text, 1, null)
-        return true
+    /**
+     * 微信等拿不到输入框节点时的写入目标：系统给无障碍服务的输入连接（Android 13+）。
+     * 连接可能已被系统收回却仍拿得到，所以这里只提供提交与读回，是否真的写进去由调用方核对。
+     */
+    fun editor(): Editor? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        val im = inputMethod ?: return null
+        if (!im.currentInputStarted || im.currentInputConnection == null) return null
+        return object : Editor {
+            override val app: String?
+                get() = im.currentInputEditorInfo?.packageName
+
+            override fun commit(text: String) {
+                im.currentInputConnection?.commitText(text, 1, null)
+            }
+
+            override fun surrounding(around: Int): SurroundingText? =
+                im.currentInputConnection?.getSurroundingText(around, around, 0)
+        }
     }
 
     /** 输入连接里的正文是否为空；拿不到（Android 13 以下、无连接、取不到正文）时为 null */
