@@ -9,6 +9,7 @@ import android.view.inputmethod.SurroundingText
 class Hud {
     val errors = mutableListOf<String>()
     val infos = mutableListOf<String>()
+    val diags = mutableListOf<String>()
 
     fun error(text: String) {
         errors += text
@@ -16,6 +17,26 @@ class Hud {
 
     fun info(text: String) {
         infos += text
+    }
+
+    fun diag(text: String) {
+        diags += text
+    }
+}
+
+/** 假诊断：只记走过的路径，真机实现见 Diag.kt */
+object Diag {
+    val lines = mutableListOf<String>()
+    var on = false
+
+    fun status(svc: VoiceService, outcome: Outcome, text: String) {
+        if (!on) return
+        lines += outcome.path
+        svc.hud.diag(outcome.path)
+    }
+
+    fun clear() {
+        lines.clear()
     }
 }
 
@@ -60,13 +81,32 @@ class VoiceService {
     var link: Link? = null
     /** 输入连接里的正文是否为空；null 表示拿不到 */
     var empty: Boolean? = null
+
+    /** 编辑器回报的信号：选区变化、输入结束 */
+    var selections = 0
+    var finishes = 0
+
     private val clipboard = ClipboardManager()
+    private val queue = mutableListOf<() -> Unit>()
 
     fun focusedInput() = focus
 
     fun editorEmpty() = empty
 
     fun editor() = link
+
+    /** 判定窗口：由测试用 advance() 推进，时间不出现在断言里 */
+    fun later(ms: Long, block: () -> Unit) {
+        queue += block
+    }
+
+    fun pending() = queue.size
+
+    fun advance() {
+        val due = queue.toList()
+        queue.clear()
+        due.forEach { it() }
+    }
 
     @Suppress("UNCHECKED_CAST")
     fun <T> getSystemService(cls: Class<T>): T = when (cls) {

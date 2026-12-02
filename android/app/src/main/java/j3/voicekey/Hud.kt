@@ -153,6 +153,9 @@ class Hud(private val svc: VoiceService) {
 
     fun info(msg: String) = flash("VoiceKey", msg, 1500)
 
+    /** 诊断状态多留一会儿，方便截图 */
+    fun diag(msg: String) = flash("上屏诊断", msg, 4000)
+
     private fun flash(head: String, msg: String, ms: Long) {
         title.text = head
         body.visibility = View.VISIBLE

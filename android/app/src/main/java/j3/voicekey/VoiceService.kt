@@ -1,6 +1,7 @@
 package j3.voicekey
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.InputMethod
 import android.content.Context
 import android.media.AudioManager
 import android.os.Build
@@ -26,6 +27,14 @@ class VoiceService : AccessibilityService() {
     private val check = Runnable { refresh() }
     private var chordKeys = App.prefs.holdKeys
     private var chord = Chord(chordKeys)
+
+    /** 编辑器回报的选区变化次数：commitText 之后这个数变了，说明字真的落进了输入框 */
+    var selections = 0
+        private set
+
+    /** 编辑器回报的输入结束次数：变了说明焦点已经离开那个输入框 */
+    var finishes = 0
+        private set
 
     /** 设置页录制长按组合：非空时接管按键，录完回调结果；null 表示取消 */
     var recorder: ((List<Int>?) -> Unit)? = null
@@ -53,6 +62,34 @@ class VoiceService : AccessibilityService() {
     }
 
     override fun onInterrupt() {}
+
+    /**
+     * 接管系统给无障碍服务的输入法会话，只为了拿到编辑器回报的选区变化与输入结束：
+     * 不实现 getSurroundingText 的应用（微信一类）只能靠这两个信号判断 commitText 有没有落字。
+     */
+    override fun onCreateInputMethod(): InputMethod = object : InputMethod(this@VoiceService) {
+        override fun onUpdateSelection(
+            oldSelStart: Int,
+            oldSelEnd: Int,
+            newSelStart: Int,
+            newSelEnd: Int,
+            candidatesStart: Int,
+            candidatesEnd: Int,
+        ) {
+            super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+            selections++
+        }
+
+        override fun onFinishInput() {
+            super.onFinishInput()
+            finishes++
+        }
+    }
+
+    /** 上屏判定窗口：在主线程延后执行；测试桩自己推进 */
+    fun later(ms: Long, block: () -> Unit) {
+        main.postDelayed(block, ms)
+    }
 
     override fun onDestroy() {
         instance = null

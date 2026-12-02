@@ -341,8 +341,7 @@ class Session(private val svc: VoiceService) {
                 if (picking) App.prefs.countPick(r.ch)
                 val node = target
                 close()
-                val ok = Inject.insert(svc, node, r.text)
-                if (ok && send) svc.send(node)
+                Inject.insert(svc, node, r.text) { if (it.landed && send) svc.send(node) }
             }
             State.Error -> svc.onSessionChanged()
         }
