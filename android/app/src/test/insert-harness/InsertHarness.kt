@@ -94,6 +94,30 @@ fun main() {
         equal(emptyList<String>(), s.hud.infos)
     }
 
+    scenario("读回已经定论时不再挂判定窗口") {
+        val s = svc()
+        s.link = Link(null)
+        s.insert(null, "你好")
+        equal(0, s.pending())
+    }
+
+    scenario("判定窗口只出一次结论，不会补写第二遍") {
+        val s = svc()
+        val target = box().apply { acceptsText = false }
+        val link = Link(null, readable = false)
+        s.focus = target
+        s.link = link
+        val out = mutableListOf<Outcome>()
+        Inject.insert(s, target, "你好") { out += it }
+        s.finishes++
+        s.advance()
+        s.advance()
+        equal(1, out.size)
+        equal("commit:finish:clipboard", out.single().path)
+        equal(1, s.hud.infos.size)
+        equal(emptyList<String>(), AccessibilityNodeInfo.writes)
+    }
+
     scenario("选区回调证明落字（读不回正文的编辑器）") {
         val s = svc()
         val link = Link(null, readable = false)
