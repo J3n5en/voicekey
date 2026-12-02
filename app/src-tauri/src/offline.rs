@@ -210,6 +210,13 @@ fn schedule_idle(gen: u64) {
     });
 }
 
+/// 主程序退出（含更新重启）时结束 worker；调用进行中拿不到锁就交给 worker 侧的 exit_when_orphaned
+pub fn shutdown() {
+    if let Ok(mut w) = WORKER.try_lock() {
+        w.stop();
+    }
+}
+
 async fn call(op: &'static str, b64: Option<String>) -> Result<String> {
     tokio::task::spawn_blocking(move || {
         let mut w = WORKER.lock().unwrap();
@@ -284,10 +291,25 @@ pub fn engine() -> Option<Arc<dyn Engine>> {
 /// 子进程入口：返回 Some(退出码) 表示本进程是 worker
 pub fn worker_main() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
-    (args.len() >= 3 && args[1] == "--offline-worker").then(|| voicekey_hanbao::run_worker(&args[2], &dir().to_string_lossy()))
+    (args.len() >= 3 && args[1] == "--offline-worker").then(|| {
+        exit_when_orphaned();
+        voicekey_hanbao::run_worker(&args[2], &dir().to_string_lossy())
+    })
 }
 
-fn exit_when_orphaned() {}
+/// worker 主线程只在两次引擎调用之间读 stdin，卡在引擎里就看不到 EOF；父进程一换（崩溃、被杀、更新重启）就自行退出
+fn exit_when_orphaned() {
+    #[cfg(unix)]
+    {
+        let parent = std::os::unix::process::parent_id();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(1));
+            if std::os::unix::process::parent_id() != parent {
+                std::process::exit(0);
+            }
+        });
+    }
+}
 
 #[cfg(all(test, unix))]
 mod tests {
