@@ -73,49 +73,53 @@ class Typer(private val node: AccessibilityNodeInfo) {
     }
 }
 
+/** 一次上屏的结果：走了哪条路（诊断用），以及文字有没有进输入框 */
+class Outcome(val path: String, val landed: Boolean, val app: String? = null)
+
 object Inject {
-    /** 输入连接提交后的核对结果 */
-    enum class Commit {
-        /** 读回正文确认文字进去了 */
-        Landed,
-
-        /** 确认没进去，可以换别的路 */
-        Missed,
-
-        /** 读不回正文，无法确认 */
-        Unknown,
-    }
-
     /**
      * 上屏顺序按“这条路这次能不能验证”排：正文可确认时先整体写回，它不经过输入连接，连接过期也照样落地；
-     * 正文确认不了（占位文字、控件树被隐藏）才经输入连接提交，并读回正文核对；两条路都没成功才动剪贴板。
-     * 返回是否已写进输入框。
+     * 正文确认不了（占位文字、控件树被隐藏）才经输入连接提交，提交后读回正文核对；
+     * 读不回就只把结论记进诊断，不动剪贴板也不提示。结果经 done 回调给出。
      */
-    fun insert(svc: VoiceService, node: AccessibilityNodeInfo?, text: String): Boolean {
+    fun insert(svc: VoiceService, node: AccessibilityNodeInfo?, text: String, done: (Outcome) -> Unit = {}) {
         // 焦点已经换了输入框就用新的那个：结果得落在用户眼前这个框里
         val target = svc.focusedInput() ?: node?.takeIf { it.refresh() }
         val typer = target?.let(::Typer)
-        if (typer?.trusted == true && typer.update(text)) return true
-        if (commit(svc, target?.packageName?.toString(), text) != Commit.Missed) return true
-        svc.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("VoiceKey", text))
-        if (target == null || !target.refresh() || !target.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
-            svc.hud.info("已复制，长按输入框粘贴")
-            return false
+        if (typer?.trusted == true && typer.update(text)) {
+            return settle(svc, text, Outcome("settext:ok", true, target?.packageName?.toString()), done)
         }
-        return true
+        val owner = target?.packageName?.toString()
+        val editor = svc.editor()
+        // 连接落在别的应用上说明它已经过期，提交上去也进不了眼前这个输入框
+        if (editor == null || (owner != null && editor.app != null && editor.app != owner)) {
+            return rescue(svc, target, text, Outcome("commit:skip", false, owner), done)
+        }
+        editor.commit(text)
+        val around = editor.surrounding(text.length + 1)
+        when {
+            around != null && landed(around, text) ->
+                settle(svc, text, Outcome("commit:readback:ok", true, editor.app), done)
+            around != null -> rescue(svc, target, text, Outcome("commit:readback:miss", false, editor.app), done)
+            else -> settle(svc, text, Outcome("commit:unknown", false, editor.app), done)
+        }
+    }
+
+    private fun settle(svc: VoiceService, text: String, outcome: Outcome, done: (Outcome) -> Unit) {
+        Diag.status(svc, outcome, text)
+        done(outcome)
     }
 
     /**
-     * 经输入连接在光标处提交。commitText 没有返回值，连接过期时系统静默丢弃，只能提交后读回正文核对；
-     * 读不回正文（应用不支持或连接已被收回）算无法确认，不能据此认定没进去，否则会写第二遍。
+     * 前面没能把文字写进输入框：粘贴能用就用，用不了才复制到剪贴板并给出提示。
      */
-    private fun commit(svc: VoiceService, app: String?, text: String): Commit {
-        val editor = svc.editor() ?: return Commit.Missed
-        // 连接落在别的应用上说明它已经过期，提交上去也进不了眼前这个输入框
-        if (app != null && editor.app != null && editor.app != app) return Commit.Missed
-        editor.commit(text)
-        val around = editor.surrounding(text.length + 1) ?: return Commit.Unknown
-        return if (landed(around, text)) Commit.Landed else Commit.Missed
+    private fun rescue(svc: VoiceService, target: AccessibilityNodeInfo?, text: String, outcome: Outcome, done: (Outcome) -> Unit) {
+        if (target != null && target.refresh() && target.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
+            return settle(svc, text, Outcome("${outcome.path}:paste", true, outcome.app), done)
+        }
+        svc.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("VoiceKey", text))
+        svc.hud.info("已复制，长按输入框粘贴")
+        settle(svc, text, Outcome("${outcome.path}:clipboard", false, outcome.app), done)
     }
 
     /** 光标前紧挨着这段文字，或可见范围里已经出现它（应用挪动了光标）都算进去了 */

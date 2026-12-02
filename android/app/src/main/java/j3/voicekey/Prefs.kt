@@ -141,6 +141,16 @@ class Prefs(ctx: Context) {
         get() = sp.getInt("bubbleY", UNSET)
         set(v) = sp.edit().putInt("bubbleY", v).apply()
 
+    /** 上屏诊断：默认关闭，release 也能开；打开后每次上屏记一行状态 */
+    var diag: Boolean
+        get() = sp.getBoolean("diag", false)
+        set(v) = sp.edit().putBoolean("diag", v).apply()
+
+    /** 最近几次上屏的诊断记录，一行一条，新的在前 */
+    var diagLog: List<String>
+        get() = sp.getString("diagLog", "").orEmpty().lineSequence().filter { it.isNotBlank() }.toList()
+        set(v) = sp.edit().putString("diagLog", v.joinToString("\n")).apply()
+
     companion object {
         const val UNSET = Int.MIN_VALUE
         private const val ALL = "all"
