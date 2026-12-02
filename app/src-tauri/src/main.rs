@@ -394,6 +394,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => ui::show_settings(app),
             RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+            RunEvent::Exit => offline::shutdown(),
             _ => {}
         });
 }
