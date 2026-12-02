@@ -507,6 +507,34 @@ fn should_paste(allowed: bool, force: bool) -> bool {
     allowed || force
 }
 
+/// 一次上屏怎么碰剪贴板。粘贴时最多写一次：关着开关就事后恢复，开着就留下定稿。
+#[derive(Debug, PartialEq, Eq)]
+enum Delivery {
+    Paste(pf::AfterPaste),
+    CopyOnly,
+}
+
+fn delivery(paste: bool, keep: bool) -> Delivery {
+    if paste {
+        Delivery::Paste(if keep { pf::AfterPaste::KeepText } else { pf::AfterPaste::Restore })
+    } else {
+        Delivery::CopyOnly
+    }
+}
+
+/// 流式定稿要留下的剪贴板文字。关着开关、或定稿为空时不写。
+fn streamed_clipboard_text(keep: bool, text: &str) -> Option<&str> {
+    if keep && !text.is_empty() { Some(text) } else { None }
+}
+
+fn record_streamed_final(app: &AppHandle, text: &str, ch: Channel) {
+    let keep = app.state::<AppState>().settings.read().unwrap().copy_output;
+    crate::history::record(app, text, ch, true);
+    if let Some(copy) = streamed_clipboard_text(keep, text) {
+        pf::copy_output(copy);
+    }
+}
+
 /// 上屏前按设置去除标点；只用于真正写入焦点/剪贴板/历史的文字
 fn output_text(strip: bool, text: String) -> String {
     if strip {
@@ -529,14 +557,19 @@ fn deliver_text(app: &AppHandle, text: &str, ch: Channel) -> bool {
 }
 
 fn paste_or_copy(app: &AppHandle, text: &str, ch: Channel) -> bool {
-    let force = app.state::<AppState>().settings.read().unwrap().force_paste_without_target;
+    let (force, keep) = {
+        let state = app.state::<AppState>();
+        let settings = state.settings.read().unwrap();
+        (settings.force_paste_without_target, settings.copy_output)
+    };
     let ok = should_paste(allow_text_input(pf::has_text_target(), pf::secure_input()), force);
-    if ok {
-        pf::paste(text);
-    } else {
-        pf::copy(text);
-        ui::hud(app, "info", CLIPBOARD_HINT, ch);
-        ui::hud_hide(app, 2600);
+    match delivery(ok, keep) {
+        Delivery::Paste(after) => pf::paste(text, after),
+        Delivery::CopyOnly => {
+            pf::copy(text);
+            ui::hud(app, "info", CLIPBOARD_HINT, ch);
+            ui::hud_hide(app, 2600);
+        }
     }
     ok
 }
@@ -1103,7 +1136,7 @@ impl Ctl {
                         t.update(&shown);
                     }
                     t.finish();
-                    crate::history::record(&self.app, &shown, ch, true);
+                    record_streamed_final(&self.app, &shown, ch);
                 }
                 if let Some(e) = error {
                     if !streamed && !text.is_empty() {
@@ -1282,7 +1315,8 @@ impl Ctl {
         // 超时打断时，非流式还没写进输入框的中间结果补上；用户主动取消不补写
         if message.is_some() && streamed {
             if let Mode::Single(ch) = mode {
-                crate::history::record(&self.app, &self.output_text(partial.clone()), ch, true);
+                let text = self.output_text(partial.clone());
+                record_streamed_final(&self.app, &text, ch);
             }
         }
         if message.is_some() && !streamed && !partial.is_empty() {
@@ -2138,6 +2172,23 @@ mod tests {
         assert!(super::should_paste(true, true));
         assert!(super::should_paste(super::allow_text_input(false, false), true));
         assert!(!super::should_paste(super::allow_text_input(false, false), false));
+    }
+
+    #[test]
+    fn delivery_keeps_pasted_text_only_when_copy_output_is_on() {
+        use voicekey_platform::AfterPaste;
+        assert_eq!(super::delivery(true, false), super::Delivery::Paste(AfterPaste::Restore));
+        assert_eq!(super::delivery(true, true), super::Delivery::Paste(AfterPaste::KeepText));
+        assert_eq!(super::delivery(false, false), super::Delivery::CopyOnly);
+        assert_eq!(super::delivery(false, true), super::Delivery::CopyOnly);
+    }
+
+    #[test]
+    fn streamed_final_copies_only_nonempty_text_when_enabled() {
+        assert_eq!(super::streamed_clipboard_text(false, "你好"), None);
+        assert_eq!(super::streamed_clipboard_text(true, ""), None);
+        assert_eq!(super::streamed_clipboard_text(false, ""), None);
+        assert_eq!(super::streamed_clipboard_text(true, "定稿"), Some("定稿"));
     }
 
     fn view(n: usize, enabled: bool) -> super::HistoryView {
