@@ -290,7 +290,6 @@ private fun Screen(tick: Int, refresh: () -> Unit) {
             ) {
                 diag = it
                 p.diag = it
-                if (!it) Diag.clear()
             }
             if (diag) {
                 val log = remember(tick, diag) { Diag.lines() }
