@@ -100,6 +100,7 @@ object Native {
         jev.clear()
         jevError = "disabled"
         stripCalls = 0
+        trailingCalls = 0
         nextHandle = 1L
     }
 
@@ -128,5 +129,18 @@ object Native {
     fun stripPunctuation(text: String): String {
         stripCalls++
         return text.filterNot { it in "，。！？；：、" }
+    }
+
+    /**
+     * 接线替身：只去掉结尾的中文句号、叹号、问号，用来验证「只去句尾」档是否真的走到上屏路径。
+     * 真实规则在 crates/core/src/util.rs，由 Rust 单测覆盖。
+     *
+     * Wiring stand-in: trim trailing Chinese sentence marks only, so tests prove the trailing mode
+     * reaches the insertion paths. The real rule lives in crates/core/src/util.rs and is covered by Rust tests.
+     */
+    var trailingCalls = 0
+    fun stripTrailingPunctuation(text: String): String {
+        trailingCalls++
+        return text.trimEnd().trimEnd('。', '！', '？')
     }
 }
