@@ -39,7 +39,7 @@ export interface Settings {
   pickPanelStart: "remember" | "collapsed" | "expanded";
   soundEnabled: boolean; soundStart: string; soundProcessing: string; soundError: string;
   autostart: boolean; theme: string; lowerSystemVolume: boolean; lowerSystemVolumePercent: number; onboarded: boolean;
-  jev: JevConfig; llm: LlmConfig; historyEnabled: boolean; historyLimit: number; stripPunctuation: boolean;
+  jev: JevConfig; llm: LlmConfig; historyEnabled: boolean; historyLimit: number; punctuationMode: "keep" | "trailing" | "strip";
   forcePasteWithoutTarget: boolean; copyOutput: boolean;
 }
 export interface HistoryEntry { text: string; ts: number; channel: Channel; delivered: boolean }

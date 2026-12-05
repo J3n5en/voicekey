@@ -762,52 +762,120 @@ fun main() {
         f.noDuplicateFrees()
     }
 
-    test("自动标点默认开启：上屏文本原样，不做剥离") {
+    test("全新安装两个键都没有：默认保留全部，上屏文本原样，不调用剥离") {
         val f = Fixture { App.prefs.channel = Channel.A }
+        equal(PunctuationMode.Keep, App.prefs.punctuationMode)
         f.final(Channel.A, "你好，世界。")
         equal(listOf("你好，世界。"), f.svc.inserted)
         equal(0, Native.stripCalls)
+        equal(0, Native.trailingCalls)
     }
 
-    test("关闭自动标点：单条定稿上屏前去掉中文句读，数字时间网址原样") {
+    // 旧键只能经 sp 直接写入：生产 Prefs 不再提供 autoPunctuation 的 setter
+    test("旧版 autoPunctuation=true 且无新键：迁移为保留全部，上屏文本原样") {
         val f = Fixture {
             App.prefs.channel = Channel.A
-            App.prefs.autoPunctuation = false
+            App.prefs.sp.edit().putBoolean("autoPunctuation", true).apply()
         }
-        f.final(Channel.A, "你好，世界。3.14 与 10:30 见 example.com！")
-        equal(listOf("你好世界3.14 与 10:30 见 example.com"), f.svc.inserted)
+        equal(PunctuationMode.Keep, App.prefs.punctuationMode)
+        f.final(Channel.A, "你好，世界。")
+        equal(listOf("你好，世界。"), f.svc.inserted)
+        equal(0, Native.stripCalls)
+        equal(0, Native.trailingCalls)
+        check(!App.prefs.sp.contains("punctuationMode"))
     }
 
-    test("关闭自动标点：边说边上屏的实时文字同样去掉标点") {
+    test("旧版 autoPunctuation=false 且无新键：迁移为去掉全部，上屏前剥离") {
+        val f = Fixture {
+            App.prefs.channel = Channel.A
+            App.prefs.sp.edit().putBoolean("autoPunctuation", false).apply()
+        }
+        equal(PunctuationMode.Strip, App.prefs.punctuationMode)
+        f.final(Channel.A, "你好，世界。")
+        equal(listOf("你好世界"), f.svc.inserted)
+        equal(1, Native.stripCalls)
+        equal(0, Native.trailingCalls)
+    }
+
+    test("写过新键后以新键为准，旧键保留不删") {
+        val p = Prefs(Context())
+        p.sp.edit().putBoolean("autoPunctuation", false).apply()
+        p.punctuationMode = PunctuationMode.Trailing
+        equal(PunctuationMode.Trailing, p.punctuationMode)
+        p.punctuationMode = PunctuationMode.Keep
+        equal(PunctuationMode.Keep, p.punctuationMode)
+        equal(false, p.sp.getBoolean("autoPunctuation", true))
+    }
+
+    test("保留全部：边说边上屏与定稿都原样，不调用任何剥离") {
         val f = Fixture {
             App.prefs.channel = Channel.A
             App.prefs.streaming = true
-            App.prefs.autoPunctuation = false
+            App.prefs.punctuationMode = PunctuationMode.Keep
+        }
+        f.emit(Channel.A, Native.PARTIAL, "你好，世界。")
+        f.final(Channel.A, "你好，世界。")
+        equal(listOf("你好，世界。"), Typer.updates.distinct())
+        equal(listOf("你好，世界。"), f.svc.inserted)
+        equal(0, Native.stripCalls)
+        equal(0, Native.trailingCalls)
+    }
+
+    test("只去句尾：单条定稿保留句中逗号，只去结尾句号") {
+        val f = Fixture {
+            App.prefs.channel = Channel.A
+            App.prefs.punctuationMode = PunctuationMode.Trailing
+        }
+        f.final(Channel.A, "你好，世界。")
+        equal(listOf("你好，世界"), f.svc.inserted)
+        equal(1, Native.trailingCalls)
+        equal(0, Native.stripCalls)
+    }
+
+    test("去掉全部：单条定稿上屏前去掉中文句读，数字时间网址原样") {
+        val f = Fixture {
+            App.prefs.channel = Channel.A
+            App.prefs.punctuationMode = PunctuationMode.Strip
+        }
+        f.final(Channel.A, "你好，世界。3.14 与 10:30 见 example.com！")
+        equal(listOf("你好世界3.14 与 10:30 见 example.com"), f.svc.inserted)
+        equal(1, Native.stripCalls)
+        equal(0, Native.trailingCalls)
+    }
+
+    test("去掉全部：边说边上屏的实时文字同样去掉标点") {
+        val f = Fixture {
+            App.prefs.channel = Channel.A
+            App.prefs.streaming = true
+            App.prefs.punctuationMode = PunctuationMode.Strip
         }
         f.emit(Channel.A, Native.PARTIAL, "你好，世界。")
         equal(listOf("你好世界"), Typer.updates)
+        check(Native.stripCalls > 0)
     }
 
-    test("关闭自动标点：候选上屏同样去掉标点") {
-        val f = Fixture { App.prefs.autoPunctuation = false }
+    test("去掉全部：候选上屏同样去掉标点") {
+        val f = Fixture { App.prefs.punctuationMode = PunctuationMode.Strip }
         f.session.end()
         f.final(Channel.A, "第一句，")
         f.final(Channel.B, "第二句。")
         check(f.svc.inserted.isEmpty())
         f.session.choose(0)
         equal(listOf("第一句"), f.svc.inserted)
+        check(Native.stripCalls > 0)
     }
 
-    test("关闭自动标点：超时保留的文字同样去掉标点") {
+    test("去掉全部：超时保留的文字同样去掉标点") {
         val f = Fixture {
             App.prefs.channel = Channel.A
-            App.prefs.autoPunctuation = false
+            App.prefs.punctuationMode = PunctuationMode.Strip
         }
         f.emit(Channel.A, Native.PARTIAL, "你好，世界。")
         f.session.end()
         TestClock.advance(15_000)
         equal(listOf("你好世界"), f.svc.inserted)
         equal(listOf("识别超时，已保留已识别的文字"), f.svc.hud.infos)
+        check(Native.stripCalls > 0)
     }
 
     println("$passed deterministic Session tests passed (real Session.kt; Android/Native fakes).")
