@@ -2,6 +2,7 @@ package j3.voicekey
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
@@ -53,6 +54,12 @@ class VoiceService : AccessibilityService() {
     }
 
     override fun onInterrupt() {}
+
+    /** 旋转、折叠屏或分辨率变化后，把悬浮球拉回新屏幕内 */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::bubble.isInitialized) bubble.reclamp()
+    }
 
     override fun onDestroy() {
         instance = null
