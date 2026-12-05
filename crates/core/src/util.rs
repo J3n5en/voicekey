@@ -177,6 +177,19 @@ mod tests {
     }
 
     #[test]
+    fn keeps_versions_numbers_and_times_in_mixed_text() {
+        assert_eq!(
+            s("我在v1.2上试了，3.14 和 10:30 都没问题；是的。"),
+            "我在v1.2上试了3.14 和 10:30 都没问题是的"
+        );
+    }
+
+    #[test]
+    fn english_only_text_keeps_internal_punctuation_only() {
+        assert_eq!(s("It's v1.2, 10:30, o'clock."), "It's v1.2 10:30 o'clock");
+    }
+
+    #[test]
     fn empty_and_punctuation_only() {
         assert_eq!(s(""), "");
         assert_eq!(s("，。！？…"), "");

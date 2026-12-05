@@ -163,7 +163,7 @@ class Session(private val svc: VoiceService) {
                     lastVoice = SystemClock.elapsedRealtime()
                 }
                 row.text = text
-                if (typer?.update(text) == true) typed = true
+                if (typer?.update(out(text)) == true) typed = true
             }
             Native.FINAL -> {
                 if (text.isNotEmpty()) row.text = text
@@ -317,11 +317,17 @@ class Session(private val svc: VoiceService) {
         val node = target
         close()
         when {
-            row.state == State.Final -> if (t?.update(row.text) != true) Inject.insert(svc, node, row.text)
+            row.state == State.Final -> {
+                val text = out(row.text)
+                if (t?.update(text) != true) Inject.insert(svc, node, text)
+            }
             typed -> {}
             else -> svc.hud.error(if (row.text == "没有识别到内容") row.text else "识别失败：${row.text}")
         }
     }
+
+    /** 上屏文本：关闭「自动标点」时去掉句读标点；只用于真正写入输入框的文字，识别结果本身与候选框不变 */
+    private fun out(text: String) = if (App.prefs.autoPunctuation) text else Native.stripPunctuation(text)
 
     /** 选一行上屏，send 时随后点发送；还在识别的行先结束录音，定稿后自动上屏 */
     fun choose(i: Int, send: Boolean = false) {
@@ -341,7 +347,7 @@ class Session(private val svc: VoiceService) {
                 if (picking) App.prefs.countPick(r.ch)
                 val node = target
                 close()
-                val ok = Inject.insert(svc, node, r.text)
+                val ok = Inject.insert(svc, node, out(r.text))
                 if (ok && send) svc.send(node)
             }
             State.Error -> svc.onSessionChanged()
@@ -368,7 +374,8 @@ class Session(private val svc: VoiceService) {
         val already = typed
         close()
         if (keep != null) {
-            if (t?.update(keep) != true && !already) Inject.insert(svc, node, keep)
+            val text = out(keep)
+            if (t?.update(text) != true && !already) Inject.insert(svc, node, text)
             svc.hud.info("$message，已保留已识别的文字")
         } else {
             message?.let(svc.hud::error)

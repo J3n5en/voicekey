@@ -383,3 +383,10 @@ pub extern "system" fn Java_j3_voicekey_Native_jevTest(
         }
     });
 }
+
+/// 上屏前去除句读标点，规则同桌面端（crates/core/src/util.rs）：小数点、千分位、时间与网址中的符号保留
+#[no_mangle]
+pub extern "system" fn Java_j3_voicekey_Native_stripPunctuation(mut env: JNIEnv, _: JClass, text: JString) -> jstring {
+    let s = string(&mut env, &text).map(|t| util::strip_punctuation(&t)).unwrap_or_default();
+    jstring_of(&mut env, &s)
+}

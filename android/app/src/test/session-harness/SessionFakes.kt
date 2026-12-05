@@ -56,7 +56,17 @@ class Recorder(onPcm: (FloatArray, Int) -> Unit, onLevel: (Float) -> Unit, onSil
 }
 
 object MicService { fun start(svc: VoiceService) {} }
-class Typer(node: AccessibilityNodeInfo) { fun update(text: String) = false }
+class Typer(node: AccessibilityNodeInfo) {
+    fun update(text: String): Boolean {
+        updates += text
+        return false
+    }
+
+    companion object {
+        /** 实时写入过的文字，用来验证流式上屏拿到的是处理后的文本 */
+        val updates = mutableListOf<String>()
+    }
+}
 object Inject {
     fun insert(svc: VoiceService, node: AccessibilityNodeInfo?, text: String): Boolean {
         svc.inserted += text
@@ -89,6 +99,7 @@ object Native {
         finished.clear()
         jev.clear()
         jevError = "disabled"
+        stripCalls = 0
         nextHandle = 1L
     }
 
@@ -104,5 +115,18 @@ object Native {
     fun jevCheck(config: String) = jevError
     fun jevPick(config: String, texts: Array<String>, listener: (Int, String) -> Unit) {
         jev += JevRequest(config, texts.toList(), listener)
+    }
+
+    /**
+     * 接线替身：只去掉中文句读（ASCII 数字、时间、网址保持原样），用来验证开关是否真的走到上屏路径。
+     * 真实剥离规则在 crates/core/src/util.rs，由 Rust 单测覆盖。
+     *
+     * Wiring stand-in: strip Chinese sentence marks only, so tests prove the setting reaches the
+     * insertion paths. The real rule lives in crates/core/src/util.rs and is covered by Rust tests.
+     */
+    var stripCalls = 0
+    fun stripPunctuation(text: String): String {
+        stripCalls++
+        return text.filterNot { it in "，。！？；：、" }
     }
 }

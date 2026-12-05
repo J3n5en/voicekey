@@ -103,6 +103,11 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("streaming", true)
         set(v) = sp.edit().putBoolean("streaming", v).apply()
 
+    /** 上屏前自动加标点（现状）；关闭后上屏前删掉逗号、句号等标点，小数点、千分位、时间与网址中的符号保留 */
+    var autoPunctuation: Boolean
+        get() = sp.getBoolean("autoPunctuation", true)
+        set(v) = sp.edit().putBoolean("autoPunctuation", v).apply()
+
     /** 多渠道候选：点一条上屏并发送，长按只上屏；旧的 Jev 自动发送开关已合并到本开关（未写过 pickSend 时回退读旧值） */
     var pickSend: Boolean
         get() = if (sp.contains("pickSend")) sp.getBoolean("pickSend", false) else sp.getBoolean("jevSend", false)
