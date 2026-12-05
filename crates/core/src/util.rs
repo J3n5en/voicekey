@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -104,9 +105,59 @@ fn kept_punct(prev: Option<char>, c: char, rest: &[char]) -> bool {
     }
 }
 
+/// 去除句尾标点：末尾连续的句号、叹号、问号、省略号及其后的右引号/右括号一并删掉。
+/// 句中标点一律保留，结尾没有终结符时原样返回。纯函数，流式上屏依赖其确定性。
+pub fn strip_trailing_punctuation(text: &str) -> String {
+    let body = text.trim_end();
+    let mut cut = None;
+    for (i, c) in body.char_indices().rev() {
+        if TERMINAL.contains(c) {
+            cut = Some(i);
+        } else if !CLOSER.contains(c) {
+            break;
+        }
+    }
+    match cut {
+        // 逗号、顿号、分号、冒号不是终结符，以它们结尾时一个字符都不动
+        None => text.to_string(),
+        // 剥离时连带丢掉尾部空白
+        Some(i) => body[..i].to_string(),
+    }
+}
+
+const TERMINAL: &str = "。．｡！？!?.…";
+const CLOSER: &str = "」』”’\"'）)】]》〉］}";
+
+/// 上屏标点档位；缺省 Keep 与旧版默认（不剥离）一致
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PunctuationMode {
+    #[default]
+    Keep,
+    Trailing,
+    Strip,
+}
+
+impl PunctuationMode {
+    pub fn apply(self, text: &str) -> String {
+        match self {
+            Self::Keep => text.to_string(),
+            Self::Trailing => strip_trailing_punctuation(text),
+            Self::Strip => strip_punctuation(text),
+        }
+    }
+
+    /// 桌面端旧版布尔 stripPunctuation：true 去掉全部，false 不动
+    pub fn from_legacy_strip(strip: bool) -> Self {
+        if strip { Self::Strip } else { Self::Keep }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::strip_punctuation as s;
+    use super::strip_trailing_punctuation as t;
+    use super::PunctuationMode;
 
     #[test]
     fn strips_chinese_punctuation_without_spaces() {
@@ -194,5 +245,84 @@ mod tests {
         assert_eq!(s(""), "");
         assert_eq!(s("，。！？…"), "");
         assert_eq!(s(" , . ! "), "");
+    }
+
+    fn check(cases: &[(&str, &str)]) {
+        for (input, expected) in cases {
+            assert_eq!(t(input), *expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn trailing_strips_sentence_end_only() {
+        check(&[
+            ("", ""),
+            ("。", ""),
+            ("你好，世界。", "你好，世界"),
+            ("你好，世界", "你好，世界"),
+            ("太棒了！！！", "太棒了"),
+            ("真的吗？！", "真的吗"),
+            ("等等...", "等等"),
+            ("是吗？…", "是吗"),
+            ("It's fine.", "It's fine"),
+            ("你好，世界；再见：好的！", "你好，世界；再见：好的"),
+        ]);
+    }
+
+    #[test]
+    fn trailing_never_touches_commas() {
+        check(&[("你好，世界，", "你好，世界，"), ("，", "，"), ("，。！？…", "，")]);
+    }
+
+    #[test]
+    fn trailing_drops_closers_after_terminal() {
+        check(&[
+            ("您好。」", "您好"),
+            ("好吧！）", "好吧"),
+            ("他说：“好的。”", "他说：“好的"),
+            ("他说：\"好的。\"", "他说：\"好的"),
+            ("（注）", "（注）"),
+            ("（注）。", "（注）"),
+        ]);
+    }
+
+    #[test]
+    fn trailing_whitespace_goes_only_with_stripped_marks() {
+        check(&[("你好。\n\n  ", "你好"), ("你好  \n", "你好  \n")]);
+    }
+
+    #[test]
+    fn trailing_keeps_numbers_and_urls() {
+        check(&[("3.14", "3.14"), ("打开example.com", "打开example.com"), ("圆周率是3.14。", "圆周率是3.14")]);
+    }
+
+    #[test]
+    fn trailing_is_idempotent() {
+        let input = "Hi, 你好！3.14 and 1,000 at 10:30... 他说：“好的。”）！ \n";
+        let a = t(input);
+        assert_eq!(a, "Hi, 你好！3.14 and 1,000 at 10:30... 他说：“好的");
+        assert_eq!(t(&a), a);
+    }
+
+    #[test]
+    fn mode_applies_matching_rule_and_serializes_camel_case() {
+        let input = "你好，世界。3.14！";
+        for (mode, wire, expected) in [
+            (PunctuationMode::Keep, "\"keep\"", input),
+            (PunctuationMode::Trailing, "\"trailing\"", "你好，世界。3.14"),
+            (PunctuationMode::Strip, "\"strip\"", "你好世界3.14"),
+        ] {
+            assert_eq!(mode.apply(input), expected, "{mode:?}");
+            assert_eq!(serde_json::to_string(&mode).unwrap(), wire);
+            assert_eq!(serde_json::from_str::<PunctuationMode>(wire).unwrap(), mode);
+        }
+        assert_eq!(PunctuationMode::default(), PunctuationMode::Keep);
+    }
+
+    #[test]
+    fn legacy_strip_flag_maps_to_mode() {
+        for (strip, mode) in [(true, PunctuationMode::Strip), (false, PunctuationMode::Keep)] {
+            assert_eq!(PunctuationMode::from_legacy_strip(strip), mode);
+        }
     }
 }
