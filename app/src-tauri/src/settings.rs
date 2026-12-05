@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use voicekey_core::account::Login;
-use voicekey_core::util::data_file;
+use voicekey_core::util::{data_file, PunctuationMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -175,8 +175,11 @@ pub struct Settings {
     /// 识别历史（只存内存）；默认关闭，隐私优先
     pub history_enabled: bool,
     pub history_limit: u32,
-    /// 上屏前去除句读标点；默认关闭，候选池与 Jev 仍用原文
-    pub strip_punctuation: bool,
+    /// 上屏标点档位；默认保留全部，候选池与 Jev 仍用原文
+    pub punctuation_mode: PunctuationMode,
+    /// 旧版布尔 stripPunctuation：只读不写回，sanitize 时迁移到 punctuation_mode
+    #[serde(rename = "stripPunctuation", skip_serializing)]
+    legacy_strip_punctuation: Option<bool>,
     /// 识别不到输入位置时仍直接粘贴（不只复制）；默认关闭，可能贴到错误位置
     pub force_paste_without_target: bool,
     /// 上屏同时把本轮定稿留在剪贴板；默认关闭。关闭时借用剪贴板粘贴后会恢复原内容。
@@ -214,7 +217,8 @@ impl Default for Settings {
             llm: voicekey_core::llm::Config::default(),
             history_enabled: false,
             history_limit: HISTORY_LIMIT_DEFAULT,
-            strip_punctuation: false,
+            punctuation_mode: PunctuationMode::Keep,
+            legacy_strip_punctuation: None,
             force_paste_without_target: false,
             copy_output: false,
         }
@@ -269,6 +273,9 @@ impl Settings {
         }
         self.silence = self.silence.clamp(1.0, 5.0);
         self.history_limit = self.history_limit.clamp(1, HISTORY_LIMIT_MAX);
+        if let Some(legacy) = self.legacy_strip_punctuation.take() {
+            self.punctuation_mode = PunctuationMode::from_legacy_strip(legacy);
+        }
         for (id, default) in [
             (&mut self.sound_start, crate::sound::DEFAULT_START),
             (&mut self.sound_processing, crate::sound::DEFAULT_PROCESSING),
@@ -391,9 +398,35 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"channel":"doubao","mic":""}"#).unwrap();
         assert!(!s.history_enabled);
         assert_eq!(s.history_limit, 20);
-        assert!(!s.strip_punctuation);
+        assert_eq!(s.punctuation_mode, PunctuationMode::Keep);
         assert!(!s.force_paste_without_target);
         assert!(!s.copy_output);
+    }
+
+    #[test]
+    fn legacy_strip_punctuation_migrates_on_sanitize() {
+        for (raw, expected) in [
+            (r#"{"stripPunctuation":true}"#, PunctuationMode::Strip),
+            (r#"{"stripPunctuation":false}"#, PunctuationMode::Keep),
+            ("{}", PunctuationMode::Keep),
+        ] {
+            let mut s: Settings = serde_json::from_str(raw).unwrap();
+            s.sanitize();
+            assert_eq!(s.punctuation_mode, expected, "{raw}");
+        }
+    }
+
+    #[test]
+    fn punctuation_mode_round_trips_without_legacy_key() {
+        let mut s: Settings = serde_json::from_str(r#"{"stripPunctuation":true}"#).unwrap();
+        s.sanitize();
+        s.punctuation_mode = PunctuationMode::Trailing;
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["punctuationMode"], "trailing");
+        assert!(v.get("stripPunctuation").is_none());
+        let mut back: Settings = serde_json::from_value(v).unwrap();
+        back.sanitize();
+        assert_eq!(back.punctuation_mode, PunctuationMode::Trailing);
     }
 
     #[test]
