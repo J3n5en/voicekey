@@ -4,12 +4,63 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    # 手动构建的测试包用递增的 versionCode 覆盖安装手机上的正式版；都留空则走 gradle 默认（7 / 0.5.1），行为与以前一致
+    inputs:
+      versionCode:
+        description: '可选。测试包 versionCode，正整数，例如 11401；留空用 gradle 默认 7'
+        required: false
+        default: ''
+        type: string
+      versionName:
+        description: '可选。versionName 例如 1.14.1（需符合 semver，桌面端也用它打包）；留空用 gradle 默认 0.5.1'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
 
 jobs:
+  # 校验手动 dispatch 的版本输入：填错立刻失败，不浪费构建机时；tag 触发时输入为空，此 job 只做空跑
+  validate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      version_code: ${{ steps.check.outputs.version_code }}
+      version_name: ${{ steps.check.outputs.version_name }}
+    steps:
+      - name: Check version inputs
+        id: check
+        env:
+          INPUT_VERSION_CODE: ${{ inputs.versionCode }}
+          INPUT_VERSION_NAME: ${{ inputs.versionName }}
+        run: |
+          CODE="$INPUT_VERSION_CODE"
+          if [[ -n "$CODE" ]]; then
+            # 先限长再转数字，避免超大输入让 bash 整数溢出后误判
+            if [[ ! "$CODE" =~ ^[0-9]{1,10}$ ]]; then
+              echo "::error::versionCode 必须是正整数（1..2100000000），当前是「$CODE」"; exit 1
+            fi
+            CODE=$((10#$CODE))
+            if (( CODE < 1 || CODE > 2100000000 )); then
+              echo "::error::versionCode 必须是 1..2100000000 的整数，当前是「$INPUT_VERSION_CODE」"; exit 1
+            fi
+          fi
+          NAME="$INPUT_VERSION_NAME"
+          # versionName 会进产物文件名（VoiceKey-<ver>-android.apk / VoiceKey-<ver>.dmg），只允许这些字符
+          if [[ -n "$NAME" && ! "$NAME" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+            echo "::error::versionName 只能包含字母、数字和 . _ + -，不能有空格和斜杠，当前是「$NAME」"; exit 1
+          fi
+          {
+            echo "version_code=$CODE"
+            echo "version_name=$NAME"
+          } >> "$GITHUB_OUTPUT"
+          echo "版本输入：versionCode=「${CODE:-未填}」 versionName=「${NAME:-未填}」"
+
   build:
+    needs: validate
     strategy:
       fail-fast: false
       matrix:
@@ -42,9 +93,15 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Version
+        env:
+          INPUT_VERSION_NAME: ${{ needs.validate.outputs.version_name }}
         run: |
-          VER="${GITHUB_REF_NAME#v}"
-          [[ "$GITHUB_REF_TYPE" == tag ]] || VER="0.0.0"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            # 手动 dispatch 与 Android 用同一个 versionName；留空仍是 0.0.0，与以前一致
+            VER="${INPUT_VERSION_NAME:-0.0.0}"
+          fi
           echo "VER=$VER" >> "$GITHUB_ENV"
 
       # 固定的自签名证书：签名标识不随版本变化，更新后辅助功能等授权不丢失
@@ -98,6 +155,7 @@ jobs:
           path: dist/*
 
   android:
+    needs: validate
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -131,9 +189,12 @@ jobs:
 
       # versionCode = major*10000 + minor*100 + patch；10# 防止 08 这类前导零被当成八进制
       - name: Version
+        env:
+          INPUT_VERSION_CODE: ${{ needs.validate.outputs.version_code }}
+          INPUT_VERSION_NAME: ${{ needs.validate.outputs.version_name }}
         run: |
-          VER="${GITHUB_REF_NAME#v}"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            VER="${GITHUB_REF_NAME#v}"
             if [[ ! "$GITHUB_REF_NAME" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
               echo "::error::tag 必须形如 vX.Y.Z，当前是 $GITHUB_REF_NAME"; exit 1
             fi
@@ -147,7 +208,11 @@ jobs:
             fi
             echo "CODE=$CODE" >> "$GITHUB_ENV"
           else
-            VER="0.0.0"
+            # 手动 dispatch：填了才透传给 gradle，留空保持 gradle 默认（versionCode 7 / versionName 0.5.1）
+            VER="${INPUT_VERSION_NAME:-0.0.0}"
+            if [[ -n "$INPUT_VERSION_CODE" ]]; then
+              echo "CODE=$INPUT_VERSION_CODE" >> "$GITHUB_ENV"
+            fi
           fi
           echo "VER=$VER" >> "$GITHUB_ENV"
 
@@ -175,10 +240,20 @@ jobs:
           EOF
 
       - name: Build
+        env:
+          INPUT_VERSION_NAME: ${{ needs.validate.outputs.version_name }}
         run: |
           PROPS=""
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             PROPS="-PvkVersionCode=$CODE -PvkVersionName=$VER -PvkRequireSigning=true"
+          else
+            # 手动 dispatch：只透传填写的输入；两个都留空时不加参数，与以前完全一致
+            if [[ -n "$CODE" ]]; then
+              PROPS="$PROPS -PvkVersionCode=$CODE"
+            fi
+            if [[ -n "$INPUT_VERSION_NAME" ]]; then
+              PROPS="$PROPS -PvkVersionName=$VER"
+            fi
           fi
           android/build-rust.sh
           cd android && ./gradlew :app:assembleRelease --no-daemon $PROPS
