@@ -35,6 +35,9 @@ object Native {
     /** 下载地址、字节数、MD5，换行分隔 */
     external fun wtofflineInfo(): String
 
+    /** 上屏前去除句读标点，规则同桌面端：小数点、千分位、时间与网址中的符号保留 */
+    external fun stripPunctuation(text: String): String
+
     /** Jev 智能选择配置自检；可用返回 null，否则返回原因文本 */
     external fun jevCheck(config: String): String?
 

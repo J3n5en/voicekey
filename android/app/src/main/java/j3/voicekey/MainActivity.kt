@@ -129,6 +129,7 @@ private fun Screen(tick: Int, refresh: () -> Unit) {
     var channel by remember { mutableStateOf(p.channel) }
     var multi by remember { mutableStateOf(p.multi.toSet()) }
     var streaming by remember { mutableStateOf(p.streaming) }
+    var autoPunct by remember { mutableStateOf(p.autoPunctuation) }
     var pickSend by remember { mutableStateOf(p.pickSend) }
     var silence by remember { mutableFloatStateOf(p.silence) }
     var silenceStop by remember { mutableStateOf(p.silenceStop) }
@@ -266,15 +267,22 @@ private fun Screen(tick: Int, refresh: () -> Unit) {
                 p.bubbleAlways = it
                 VoiceService.instance?.refresh()
             }
-            Toggle("边说边上屏", "识别中的文字实时写入输入框，结束后按定稿修正", streaming) {
-                streaming = it
-                p.streaming = it
-            }
             Toggle("点按说话：静音自动结束", if (silenceStop) "停顿 ${"%.1f".format(silence)} 秒视为说完" else "已关闭，需再点一次结束", silenceStop) {
                 silenceStop = it
                 p.silenceStop = it
             }
             if (silenceStop) Slider(silence, { silence = (it * 2).roundToInt() / 2f; p.silence = silence }, valueRange = 1f..5f, steps = 7)
+        }
+
+        Section("上屏") {
+            Toggle("边说边上屏", "识别中的文字实时写入输入框，结束后按定稿修正", streaming) {
+                streaming = it
+                p.streaming = it
+            }
+            Toggle("自动标点", if (autoPunct) "按模型判断给识别结果加标点；想自己打标点时关掉" else "上屏前删掉逗号、句号等标点；小数点、千分位、时间和网址中的符号保留", autoPunct) {
+                autoPunct = it
+                p.autoPunctuation = it
+            }
         }
 
         Section("试一试") {

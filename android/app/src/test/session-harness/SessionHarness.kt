@@ -21,6 +21,7 @@ private class Fixture(configure: () -> Unit = {}) {
     init {
         TestClock.reset()
         Native.reset()
+        Typer.updates.clear()
         App.prefs = Prefs(Context()).apply {
             channel = null
             streaming = false
@@ -759,6 +760,54 @@ fun main() {
         timer.run()
         equal(listOf("c"), f.svc.inserted)
         f.noDuplicateFrees()
+    }
+
+    test("自动标点默认开启：上屏文本原样，不做剥离") {
+        val f = Fixture { App.prefs.channel = Channel.A }
+        f.final(Channel.A, "你好，世界。")
+        equal(listOf("你好，世界。"), f.svc.inserted)
+        equal(0, Native.stripCalls)
+    }
+
+    test("关闭自动标点：单条定稿上屏前去掉中文句读，数字时间网址原样") {
+        val f = Fixture {
+            App.prefs.channel = Channel.A
+            App.prefs.autoPunctuation = false
+        }
+        f.final(Channel.A, "你好，世界。3.14 与 10:30 见 example.com！")
+        equal(listOf("你好世界3.14 与 10:30 见 example.com"), f.svc.inserted)
+    }
+
+    test("关闭自动标点：边说边上屏的实时文字同样去掉标点") {
+        val f = Fixture {
+            App.prefs.channel = Channel.A
+            App.prefs.streaming = true
+            App.prefs.autoPunctuation = false
+        }
+        f.emit(Channel.A, Native.PARTIAL, "你好，世界。")
+        equal(listOf("你好世界"), Typer.updates)
+    }
+
+    test("关闭自动标点：候选上屏同样去掉标点") {
+        val f = Fixture { App.prefs.autoPunctuation = false }
+        f.session.end()
+        f.final(Channel.A, "第一句，")
+        f.final(Channel.B, "第二句。")
+        check(f.svc.inserted.isEmpty())
+        f.session.choose(0)
+        equal(listOf("第一句"), f.svc.inserted)
+    }
+
+    test("关闭自动标点：超时保留的文字同样去掉标点") {
+        val f = Fixture {
+            App.prefs.channel = Channel.A
+            App.prefs.autoPunctuation = false
+        }
+        f.emit(Channel.A, Native.PARTIAL, "你好，世界。")
+        f.session.end()
+        TestClock.advance(15_000)
+        equal(listOf("你好世界"), f.svc.inserted)
+        equal(listOf("识别超时，已保留已识别的文字"), f.svc.hud.infos)
     }
 
     println("$passed deterministic Session tests passed (real Session.kt; Android/Native fakes).")
