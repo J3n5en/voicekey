@@ -458,7 +458,8 @@ mod tests {
         assert_eq!(v["replacements"], serde_json::json!([{"from":" 恩锁 ","to":" Enso "}]));
         let mut back: Settings = serde_json::from_value(v).unwrap();
         back.sanitize();
-        assert_eq!(back.replacements, vec![Rule::new("恩锁", "Enso")]);
+        // 错词去空白，正确词原样（可能是有意的空格）
+        assert_eq!(back.replacements, vec![Rule::new("恩锁", " Enso ")]);
         // 超限：读入后截断到上限，不解析失败也不抛异常
         let many: Vec<Rule> =
             (0..lexicon::MAX_RULES + 5).map(|i| Rule::new(format!("错{i}"), String::from("对"))).collect();

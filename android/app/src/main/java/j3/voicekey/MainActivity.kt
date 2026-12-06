@@ -340,6 +340,8 @@ private data class ReplacementRow(val from: String, val to: String)
 
 /** 规则条数与单条长度上限与 core 一致（crates/core/src/lexicon.rs 的 MAX_RULES / MAX_*_CHARS） */
 private const val REPLACEMENT_LIMIT = 200
+private const val REPLACEMENT_FROM_CHARS = 32
+private const val REPLACEMENT_TO_CHARS = 64
 
 /** replacements JSON → 行列表；空串或坏 JSON 视为没有规则（对应 core 的 lexicon::parse_rules） */
 private fun parseReplacements(text: String): List<ReplacementRow> = runCatching {
@@ -372,11 +374,11 @@ private fun ReplacementsEditor() {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     OutlinedTextField(
-                        r.from, { rows[i] = r.copy(from = it); save() }, Modifier.fillMaxWidth(),
+                        r.from, { rows[i] = r.copy(from = it.take(REPLACEMENT_FROM_CHARS)); save() }, Modifier.fillMaxWidth(),
                         label = { Text("错词") }, placeholder = { Text("例如 恩锁") }, singleLine = true,
                     )
                     OutlinedTextField(
-                        r.to, { rows[i] = r.copy(to = it); save() }, Modifier.fillMaxWidth(),
+                        r.to, { rows[i] = r.copy(to = it.take(REPLACEMENT_TO_CHARS)); save() }, Modifier.fillMaxWidth(),
                         label = { Text("正确词") }, placeholder = { Text("例如 Enso") }, singleLine = true,
                     )
                 }
@@ -388,7 +390,7 @@ private fun ReplacementsEditor() {
         } else {
             Hint("最多 $REPLACEMENT_LIMIT 条；先删掉几条再加")
         }
-        Hint("单条错词最多 32 字、正确词最多 64 字，超出的部分上屏时截断")
+        Hint("单条错词最多 $REPLACEMENT_FROM_CHARS 字、正确词最多 $REPLACEMENT_TO_CHARS 字；错词首尾的空白会被去掉，正确词原样上屏")
     }
 }
 

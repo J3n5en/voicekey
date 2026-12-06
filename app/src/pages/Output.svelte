@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app, save } from "../lib/store.svelte";
+  import { untrack } from "svelte";
   import type { Rule } from "../lib/api";
   const s = $derived(app.s!);
   const all = $derived(s.channel === "all");
@@ -8,8 +9,11 @@
 
   // 规则行编辑本地草稿，失焦或增删时才写回设置；上限与 crates/core/src/lexicon.rs 的 MAX_RULES 一致
   const MAX_RULES = 200;
+  const MAX_FROM = 32;
+  const MAX_TO = 64;
   const blank = (): Rule => ({ from: "", to: "" });
-  let rows = $state<Rule[]>(s.replacements.map((r) => ({ ...r })));
+  // 只在打开页面时读一次设置，之后以本地草稿为准：保存回的 settings 事件不会把用户正在编辑的行改掉
+  let rows = $state<Rule[]>(untrack(() => s.replacements.map((r) => ({ ...r }))));
   const commit = () => save({ replacements: rows.map((r) => ({ ...r })) });
 </script>
 
@@ -57,8 +61,8 @@
   <div class="row col">
     {#each rows as r, i}
       <div class="pair">
-        <input class="in" type="text" spellcheck="false" aria-label="错词" placeholder="错词，例如 恩锁" bind:value={r.from} onblur={commit} />
-        <input class="in" type="text" spellcheck="false" aria-label="正确词" placeholder="正确词，例如 Enso" bind:value={r.to} onblur={commit} />
+        <input class="in" type="text" spellcheck="false" maxlength={MAX_FROM} aria-label="错词" placeholder="错词，例如 恩锁" bind:value={r.from} onblur={commit} />
+        <input class="in" type="text" spellcheck="false" maxlength={MAX_TO} aria-label="正确词" placeholder="正确词，例如 Enso" bind:value={r.to} onblur={commit} />
         <button class="btn" onclick={() => { rows.splice(i, 1); commit(); }}>删除</button>
       </div>
     {/each}
@@ -67,7 +71,7 @@
     {:else}
       <small class="err">最多 {MAX_RULES} 条；先删掉几条再加</small>
     {/if}
-    <small>单条错词最多 32 字、正确词最多 64 字，超出的部分保存时截断</small>
+    <small>单条错词最多 {MAX_FROM} 字、正确词最多 {MAX_TO} 字；错词首尾的空白会被去掉，正确词原样上屏</small>
   </div>
 </div>
 

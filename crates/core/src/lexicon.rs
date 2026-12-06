@@ -75,15 +75,16 @@ pub fn prepare_output(text: &str, rules: &[Rule], mode: PunctuationMode) -> Stri
     mode.apply(&replace(text, rules))
 }
 
-/// 设置侧防呆：去掉首尾空白、截断超长单条、只保留前 [`MAX_RULES`] 条，返回是否有改动。
+/// 设置侧防呆：错词去首尾空白、截断超长单条、只保留前 [`MAX_RULES`] 条，返回是否有改动。
 ///
+/// 错词的多余空白多半是误输入，去掉才匹配得上；正确词原样保留（可能是有意的空格），只截断长度。
 /// 只由设置层调用；匹配时不做这些检查，也不会因为超限丢字或报错。
 /// 空错词的规则保留下来（匹配时忽略），这样设置页刚加的空行不会在保存后消失。
 pub fn sanitize(rules: &mut Vec<Rule>) -> bool {
     let before = rules.clone();
     for r in rules.iter_mut() {
         r.from = trim_chars(&r.from, MAX_FROM_CHARS);
-        r.to = trim_chars(&r.to, MAX_TO_CHARS);
+        r.to = r.to.chars().take(MAX_TO_CHARS).collect();
     }
     rules.truncate(MAX_RULES);
     *rules != before
@@ -230,10 +231,11 @@ mod tests {
             format!("{}{}", "词".repeat(MAX_TO_CHARS), "长".repeat(10))
         );
 
-        // 空白与没改动的规则不算改动
+        // 错词去掉误输入的空格；正确词的空格是有意的，原样保留
         let mut clean = vec![Rule::new(" 恩锁 ", " Enso ")];
         assert!(sanitize(&mut clean));
-        assert_eq!(clean, vec![Rule::new("恩锁", "Enso")]);
+        assert_eq!(clean, vec![Rule::new("恩锁", " Enso ")]);
+        assert_eq!(replace("恩锁", &clean), " Enso ");
         assert!(!sanitize(&mut clean));
 
         // 空错词的规则保留（设置页刚加的空行不消失），匹配时忽略
