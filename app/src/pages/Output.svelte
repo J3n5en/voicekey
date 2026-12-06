@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app, save } from "../lib/store.svelte";
-  import { untrack } from "svelte";
-  import type { Rule } from "../lib/api";
+  import { onMount, untrack } from "svelte";
+  import { call, type Insertion, type LearnCandidate, type LearnDiff, type LearnRecent, type Rule } from "../lib/api";
   const s = $derived(app.s!);
   const all = $derived(s.channel === "all");
   const panelModes = [["remember", "记住上次"], ["collapsed", "默认收起"], ["expanded", "默认展开"]] as const;
@@ -15,6 +15,41 @@
   // 只在打开页面时读一次设置，之后以本地草稿为准：保存回的 settings 事件不会把用户正在编辑的行改掉
   let rows = $state<Rule[]>(untrack(() => s.replacements.map((r) => ({ ...r }))));
   const commit = () => save({ replacements: rows.map((r) => ({ ...r })) });
+
+  // 从纠正中学习：只对比 voicekey 自己记下的上屏文字和用户贴回来的改好的句子，从不读取其他应用的输入框
+  let recent = $state<Insertion | null>(null);
+  // 打开编辑时定格原句：编辑期间窗口重新获得焦点会刷新 recent，但对比仍以用户看到的那句为准
+  let before = "";
+  let draft = $state<string | null>(null);
+  let picks = $state<(LearnCandidate & { on: boolean })[] | null>(null);
+  let note = $state("");
+  const refreshRecent = async () => {
+    recent = (await call<LearnRecent>("learn_recent")).items[0] ?? null;
+  };
+  onMount(() => {
+    refreshRecent();
+    window.addEventListener("focus", refreshRecent);
+    return () => window.removeEventListener("focus", refreshRecent);
+  });
+  const closeLearn = () => { draft = null; picks = null; note = ""; };
+  async function diff() {
+    if (draft === null) return;
+    const d = await call<LearnDiff>("learn_diff", { before, after: draft });
+    // too_large 时可能仍有短的候选：照样列出来，同时提示超长的那部分建议手动加
+    const n = d.candidates.length;
+    note = d.too_large ? (n ? "有的改动太大没有列出，建议手动加一条" : "这句改动太大，建议手动加一条") : n ? "" : "这句话没有值得记的改动";
+    picks = n ? d.candidates.map((c) => ({ ...c, on: true })) : null;
+  }
+  async function learnAdd() {
+    const chosen = (picks ?? []).filter((c) => c.on).map((c) => c.rule);
+    if (chosen.length) rows = await call<Rule[]>("learn_add", { rules: rows.map((r) => ({ ...r })), candidates: chosen });
+    closeLearn();
+  }
+  async function clearRecent() {
+    await call("learn_clear");
+    recent = null;
+    closeLearn();
+  }
 </script>
 
 <h2>输出</h2>
@@ -56,14 +91,55 @@
 
 <div class="group">
   <div class="row">
-    <div class="lbl">自定义替换<small>识别出的错词在上屏前换成正确词，只存本机，不随语音请求发送。先替换再按「上屏标点」清理；最长匹配优先，同时有「恩锁科技→EnsoCode」和「恩锁→Enso」时「恩锁科技」只换成 EnsoCode；区分大小写。</small></div>
+    <div class="lbl">自定义替换<small>识别出的错词在上屏前换成正确词，只存本机，不随语音请求发送。先替换再按「上屏标点」清理；最长匹配优先，同时有「恩锁科技→EnsoCode」和「恩锁→Enso」时「恩锁科技」只换成 EnsoCode；区分大小写。标着「学到」的是从你的纠正中学到的规则，和手填的一样永久保存，不会过期，可随时撤销。</small></div>
+  </div>
+  <div class="row">
+    <div class="lbl">从我的纠正中学习<small>上屏的字认错了，把改好的整句贴回这里，对比后记成替换规则；只对比 voicekey 自己上屏过的文字，不读取其他应用的输入框。你确认的规则永久保存，可随时撤销；用来对比的最近上屏文字只临时保留，最多 10 条，24 小时后自动清理，不影响已学到的规则</small></div>
+    <button class="sw" class:on={s.learnFromCorrections} onclick={() => { save({ learnFromCorrections: !s.learnFromCorrections }); closeLearn(); }} aria-label="从我的纠正中学习"></button>
+  </div>
+  {#if s.learnFromCorrections}
+    <div class="row">
+      <div class="lbl">最近一条上屏<small class="last">{recent?.text.trim() || "还没有记录"}</small></div>
+      <button class="btn" disabled={!recent || draft !== null} onclick={() => { before = recent!.text; draft = before; picks = null; note = ""; }}>我刚才改过</button>
+    </div>
+    {#if draft !== null}
+      <div class="row col">
+        {#if picks}
+          {#each picks as c}
+            <label class="pick">
+              <input type="checkbox" bind:checked={c.on} />
+              <span>{c.rule.from} → {c.rule.to || "（空）"}</span>
+              {#if !c.rule.to}<small>删除</small>{/if}
+              {#if c.occurrences > 1}<small>该词在原句出现了 {c.occurrences} 次</small>{/if}
+            </label>
+          {/each}
+          {#if note}<small>{note}</small>{/if}
+          <div class="pair">
+            <button class="btn" onclick={closeLearn}>取消</button>
+            <button class="btn pri" disabled={!picks.some((c) => c.on)} onclick={learnAdd}>确定</button>
+          </div>
+        {:else}
+          <textarea class="in ta" rows="3" spellcheck="false" aria-label="改好的句子" bind:value={draft} oninput={() => (note = "")}></textarea>
+          {#if note}<small>{note}</small>{/if}
+          <div class="pair">
+            <button class="btn" onclick={closeLearn}>取消</button>
+            <button class="btn pri" onclick={diff}>确定</button>
+          </div>
+        {/if}
+      </div>
+    {/if}
+  {/if}
+  <div class="row">
+    <div class="lbl">最近上屏记录<small>最近上屏的文字只存本机，最多 10 条，24 小时后自动清理；只用于和你改好的句子对比，清除它不影响已学到的规则</small></div>
+    <button class="btn" disabled={!recent} onclick={clearRecent}>清除最近上屏记录</button>
   </div>
   <div class="row col">
     {#each rows as r, i}
       <div class="pair">
         <input class="in" type="text" spellcheck="false" maxlength={MAX_FROM} aria-label="错词" placeholder="错词，例如 恩锁" bind:value={r.from} onblur={commit} />
         <input class="in" type="text" spellcheck="false" maxlength={MAX_TO} aria-label="正确词" placeholder="正确词，例如 Enso" bind:value={r.to} onblur={commit} />
-        <button class="btn" onclick={() => { rows.splice(i, 1); commit(); }}>删除</button>
+        {#if r.source === "learned"}<span class="pill">学到</span>{/if}
+        <button class="btn" onclick={() => { rows.splice(i, 1); commit(); }}>{r.source === "learned" ? "撤销" : "删除"}</button>
       </div>
     {/each}
     {#if rows.length < MAX_RULES}
@@ -84,4 +160,8 @@
   .row.col small.err { color: var(--err); }
   .pair { display: flex; gap: 6px; align-items: center; }
   .pair .in { flex: 1; width: auto; min-width: 0; }
+  .ta { width: auto; resize: vertical; font: inherit; }
+  .last { white-space: pre-wrap; word-break: break-all; }
+  .pick { display: flex; gap: 8px; align-items: center; }
+  .pick small { color: var(--fg3); }
 </style>

@@ -14,6 +14,24 @@ pub const MAX_FROM_CHARS: usize = 32;
 /// 单条正确词字符上限；超出部分截断
 pub const MAX_TO_CHARS: usize = 64;
 
+/// 规则的来历。替换时一视同仁，只为让设置页把学到的规则单独标出来，学错了用户能一眼找到删掉。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleSource {
+    /// 用户手填（含 #65 之前的老配置，缺字段时默认这个）
+    #[default]
+    Manual,
+    /// 从「纠正刚才那句」里学到
+    Learned,
+}
+
+impl RuleSource {
+    /// 手填规则不写 `source`，老配置与两端按 `from`、`to` 解析的代码看到的 JSON 跟 #65 一模一样
+    fn is_manual(&self) -> bool {
+        *self == Self::Manual
+    }
+}
+
 /// 一条替换规则；空 `from` 的规则在匹配时忽略
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
@@ -21,11 +39,19 @@ pub struct Rule {
     pub from: String,
     #[serde(default)]
     pub to: String,
+    /// 排在最后：Android 侧有按 `"from":…,"to":…` 相邻顺序解析的代码，中间不能插字段
+    #[serde(default, skip_serializing_if = "RuleSource::is_manual")]
+    pub source: RuleSource,
 }
 
 impl Rule {
     pub fn new(from: impl Into<String>, to: impl Into<String>) -> Self {
-        Self { from: from.into(), to: to.into() }
+        Self { from: from.into(), to: to.into(), source: RuleSource::Manual }
+    }
+
+    /// 从纠正里学到的规则；与 [`Rule::new`] 只差来历标记
+    pub fn learned(from: impl Into<String>, to: impl Into<String>) -> Self {
+        Self { source: RuleSource::Learned, ..Self::new(from, to) }
     }
 }
 
@@ -105,7 +131,9 @@ fn trim_chars(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_rules, prepare_output, replace, sanitize, Rule, MAX_FROM_CHARS, MAX_RULES, MAX_TO_CHARS};
+    use super::{
+        parse_rules, prepare_output, replace, sanitize, Rule, RuleSource, MAX_FROM_CHARS, MAX_RULES, MAX_TO_CHARS,
+    };
     use crate::util::PunctuationMode;
 
     fn rules(pairs: &[(&str, &str)]) -> Vec<Rule> {
@@ -293,5 +321,21 @@ mod tests {
         // 超限的 JSON 也照样收敛到上限，不报错
         let many: Vec<Rule> = (0..MAX_RULES + 5).map(|i| Rule::new(format!("错{i}"), String::from("对"))).collect();
         assert_eq!(parse_rules(&serde_json::to_string(&many).unwrap()).len(), MAX_RULES);
+    }
+
+    /// 来历字段：#65 的老 JSON 缺 `source` 读成手填；手填不写这个键，学到的写在 `to` 之后
+    #[test]
+    fn rule_source_defaults_to_manual_and_learned_round_trips() {
+        let old: Rule = serde_json::from_str(r#"{"from":"恩锁","to":"Enso"}"#).unwrap();
+        assert_eq!(old.source, RuleSource::Manual);
+        assert_eq!(old, Rule::new("恩锁", "Enso"));
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"from":"恩锁","to":"Enso"}"#);
+
+        let learned = vec![Rule::learned("恩锁", "Enso"), Rule::new("北京", "上海")];
+        let wire = serde_json::to_string(&learned).unwrap();
+        assert_eq!(wire, r#"[{"from":"恩锁","to":"Enso","source":"learned"},{"from":"北京","to":"上海"}]"#);
+        // 设置读盘走 parse_rules → sanitize，来历不能在这一步丢掉
+        assert_eq!(parse_rules(&wire), learned);
+        assert_eq!(parse_rules(r#"[{"from":"恩锁","to":"Enso","source":"manual"}]"#), vec![Rule::new("恩锁", "Enso")]);
     }
 }

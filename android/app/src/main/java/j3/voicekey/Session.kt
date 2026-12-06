@@ -1,5 +1,6 @@
 package j3.voicekey
 
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -319,11 +320,19 @@ class Session(private val svc: VoiceService) {
         when {
             row.state == State.Final -> {
                 val text = out(row.text)
-                if (t?.update(text) != true) Inject.insert(svc, node, text)
+                if (t?.update(text) == true || Inject.insert(svc, node, text)) remember(text, node)
             }
             typed -> {}
             else -> svc.hud.error(if (row.text == "没有识别到内容") row.text else "识别失败：${row.text}")
         }
+    }
+
+    /** 记住真正上屏的那一句（定稿，不含边说边上屏的中间结果），供「纠正刚才那句」取用，并在通知栏留一个入口；关掉开关就一条都不记 */
+    private fun remember(text: String, node: AccessibilityNodeInfo?) {
+        val p = App.prefs
+        if (!p.learnFromCorrections || text.isBlank()) return
+        p.recentInsertions = Native.learnRecord(p.recentInsertions, text, System.currentTimeMillis() / 1000, node?.packageName?.toString() ?: "")
+        svc.notifyCorrectable(text)
     }
 
     /**
@@ -357,7 +366,9 @@ class Session(private val svc: VoiceService) {
                 if (picking) App.prefs.countPick(r.ch)
                 val node = target
                 close()
-                val ok = Inject.insert(svc, node, out(r.text))
+                val text = out(r.text)
+                val ok = Inject.insert(svc, node, text)
+                if (ok) remember(text, node)
                 if (ok && send) svc.send(node)
             }
             State.Error -> svc.onSessionChanged()
@@ -385,7 +396,7 @@ class Session(private val svc: VoiceService) {
         close()
         if (keep != null) {
             val text = out(keep)
-            if (t?.update(text) != true && !already) Inject.insert(svc, node, text)
+            if (t?.update(text) == true || (!already && Inject.insert(svc, node, text))) remember(text, node)
             svc.hud.info("$message，已保留已识别的文字")
         } else {
             message?.let(svc.hud::error)
@@ -407,5 +418,34 @@ class Session(private val svc: VoiceService) {
         typer = null
         target = null
         svc.onSessionChanged()
+    }
+}
+
+/**
+ * 设置页对纠正记录的动作。Session.remember 发出「刚才上屏」通知，这里负责撤回：关掉学习、清除最近上屏记录、学到规则之后都不再留着它。
+ * 清除只动最近上屏记录（会过期的纠正对比材料），不碰词表里已学到的规则。
+ *
+ * Settings actions on the correction record. Session.remember posts the "just inserted" notification; these withdraw it
+ * once learning is turned off, the recent-insertion record is cleared, or a rule is learned, so it never lingers stale.
+ * Clearing touches only the expiring recent-insertion record, never the learned rules in the vocabulary.
+ */
+object Corrections {
+    fun setLearning(ctx: Context, on: Boolean) {
+        App.prefs.learnFromCorrections = on
+        if (!on) VoiceService.cancelCorrectable(ctx)
+    }
+
+    fun clear(ctx: Context) {
+        App.prefs.recentInsertions = ""
+        VoiceService.cancelCorrectable(ctx)
+    }
+
+    /** 把勾选的候选（[{"from","to","source":"learned"}]）并进词表；JNI 出错返回空串时词表和通知都不动，返回 false */
+    fun learn(ctx: Context, candidates: String): Boolean {
+        val next = Native.learnAdd(App.prefs.replacements, candidates)
+        if (next.isEmpty()) return false
+        App.prefs.replacements = next
+        VoiceService.cancelCorrectable(ctx)
+        return true
     }
 }

@@ -5,6 +5,7 @@ pub mod baidu;
 pub mod chatterfly;
 pub mod doubao;
 pub mod jev;
+pub mod learn;
 pub mod lexicon;
 pub mod llm;
 mod platform_roots;

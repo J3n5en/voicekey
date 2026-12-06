@@ -7,12 +7,13 @@ use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tauri::async_runtime::JoinHandle;
 use voicekey_core::audio::Recorder;
 use voicekey_core::jev::{Config as JevConfig, SelectionThreshold};
+use voicekey_core::learn::{self, Insertion};
 use voicekey_core::lexicon;
 use voicekey_core::{BageshuoEngine, BaiduEngine, ChatterflyEngine, DoubaoEngine, Engine, IflyEngine, QwenAppEngine, QwenEngine, SogouEngine, WeTypeEngine};
 use voicekey_platform::{self as pf, Special, Typer};
@@ -531,6 +532,7 @@ fn streamed_clipboard_text(keep: bool, text: &str) -> Option<&str> {
 fn record_streamed_final(app: &AppHandle, text: &str, ch: Channel) {
     let keep = app.state::<AppState>().settings.read().unwrap().copy_output;
     crate::history::record(app, text, ch, true);
+    remember_insertion(app, text);
     if let Some(copy) = streamed_clipboard_text(keep, text) {
         pf::copy_output(copy);
     }
@@ -549,7 +551,75 @@ fn deliver_text(app: &AppHandle, text: &str, ch: Channel) -> bool {
     }
     let ok = paste_or_copy(app, &text, ch);
     crate::history::record(app, &text, ch, ok);
+    if ok {
+        remember_insertion(app, &text);
+    }
     ok
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// 真正上屏后记下这句，供设置页「我刚才改过」对比。桌面端拿不到目标应用包名，记 None。
+fn remember_insertion(app: &AppHandle, text: &str) {
+    let state = app.state::<AppState>();
+    let mut s = state.settings.write().unwrap();
+    if !s.learn_from_corrections || text.trim().is_empty() {
+        return;
+    }
+    s.recent_insertions.record(text, now_secs(), None);
+    // 与候选窗收展状态一样直接 save：私有记录不必广播 settings；设置页旧表单回写时由 apply_settings_form 保留。
+    s.save();
+}
+
+#[derive(Serialize)]
+pub struct LearnRecent {
+    enabled: bool,
+    items: Vec<Insertion>,
+}
+
+/// 最近上屏的文字（新的在前，未过期）与学习开关
+#[tauri::command]
+pub fn learn_recent(app: AppHandle) -> LearnRecent {
+    let state = app.state::<AppState>();
+    let s = state.settings.read().unwrap();
+    LearnRecent {
+        enabled: s.learn_from_corrections,
+        items: s
+            .recent_insertions
+            .all(now_secs())
+            .into_iter()
+            .cloned()
+            .collect(),
+    }
+}
+
+/// 上屏原文 before 与用户改好的 after 对比出候选规则；只计算，不写设置
+#[tauri::command]
+pub fn learn_diff(before: String, after: String) -> learn::Diff {
+    learn::diff_to_rules(&before, &after)
+}
+
+/// 把勾选的候选并入设置页当前的词表并保存，返回归一化后的新词表
+#[tauri::command]
+pub fn learn_add(
+    app: AppHandle,
+    mut rules: Vec<lexicon::Rule>,
+    candidates: Vec<lexicon::Rule>,
+) -> Vec<lexicon::Rule> {
+    learn::add_candidates(&mut rules, &candidates);
+    crate::update_settings(&app, |s| s.replacements = rules);
+    let state = app.state::<AppState>();
+    let replacements = state.settings.read().unwrap().replacements.clone();
+    replacements
+}
+
+#[tauri::command]
+pub fn learn_clear(app: AppHandle) {
+    crate::update_settings(&app, |s| s.recent_insertions.clear());
 }
 
 fn paste_or_copy(app: &AppHandle, text: &str, ch: Channel) -> bool {

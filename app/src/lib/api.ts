@@ -13,8 +13,13 @@ import bageshuo from "../assets/logos/bageshuo.png";
 export type Channel = "doubao" | "wetype" | "qwen" | "baidu" | "sogou" | "iflytek" | "chatterfly" | "qwenapp" | "bageshuo" | "offline" | "wetypeoffline" | "all";
 export interface Shortcut { code: number; mods: number; name: string }
 export interface Combo { codes: number[]; name: string }
-/** 个人词表的一条：错词 → 正确词；上屏前按最长匹配替换 */
-export interface Rule { from: string; to: string }
+/** 个人词表的一条：错词 → 正确词；上屏前按最长匹配替换。source 缺省为手动添加 */
+export interface Rule { from: string; to: string; source?: "manual" | "learned" }
+/** 最近上屏的一句（at 为秒级时间戳）；桌面端 package 恒为空 */
+export interface Insertion { text: string; at: number; package?: string | null }
+export interface LearnRecent { enabled: boolean; items: Insertion[] }
+export interface LearnCandidate { rule: Rule; occurrences: number }
+export interface LearnDiff { candidates: LearnCandidate[]; too_large: boolean }
 export interface JevConfig {
   mode: "off" | "official" | "yce"; key: string; endpoint: string; model: string; pool: string;
   selectionThreshold: "half" | "twoThirds" | "all"; selectionWaitMs: number;
@@ -43,6 +48,7 @@ export interface Settings {
   autostart: boolean; theme: string; lowerSystemVolume: boolean; lowerSystemVolumePercent: number; onboarded: boolean;
   jev: JevConfig; llm: LlmConfig; historyEnabled: boolean; historyLimit: number; punctuationMode: "keep" | "trailing" | "strip";
   forcePasteWithoutTarget: boolean; copyOutput: boolean; replacements: Rule[];
+  learnFromCorrections: boolean; recentInsertions: Insertion[];
 }
 export interface HistoryEntry { text: string; ts: number; channel: Channel; delivered: boolean }
 export interface HistoryView { items: HistoryEntry[]; sel: number; enabled: boolean }

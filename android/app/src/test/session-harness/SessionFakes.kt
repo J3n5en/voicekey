@@ -48,6 +48,23 @@ class VoiceService {
     fun onSessionChanged() { changes++ }
     fun onLevel(value: Float) {}
     fun send(node: AccessibilityNodeInfo?) { sends++ }
+
+    /** 真机是固定 id 的一条通知，新的覆盖旧的；替身记下每次发出的文字和通知栏里此刻那一条 */
+    fun notifyCorrectable(text: String) {
+        correctablePosts += text
+        correctableShown = text
+    }
+
+    companion object {
+        val correctablePosts = mutableListOf<String>()
+        /** 通知栏里此刻的「刚才上屏」通知；撤回后为 null */
+        var correctableShown: String? = null
+        fun cancelCorrectable(ctx: Context) { correctableShown = null }
+        fun resetCorrectable() {
+            correctablePosts.clear()
+            correctableShown = null
+        }
+    }
 }
 
 class Recorder(onPcm: (FloatArray, Int) -> Unit, onLevel: (Float) -> Unit, onSilenced: () -> Unit) {
@@ -56,6 +73,10 @@ class Recorder(onPcm: (FloatArray, Int) -> Unit, onLevel: (Float) -> Unit, onSil
 }
 
 object MicService { fun start(svc: VoiceService) {} }
+
+/** 真机的 AccessibilityNodeInfo.packageName；替身固定给一个包名，用来验证上屏记录带上了目标应用 */
+val AccessibilityNodeInfo.packageName: CharSequence? get() = "test.app"
+
 class Typer(node: AccessibilityNodeInfo) {
     fun update(text: String): Boolean {
         updates += text
@@ -103,6 +124,9 @@ object Native {
         lastRules = ""
         stripCalls = 0
         trailingCalls = 0
+        records.clear()
+        adds.clear()
+        learnAddFails = false
         nextHandle = 1L
     }
 
@@ -178,5 +202,51 @@ object Native {
             }
         }
         return out.toString()
+    }
+
+    /**
+     * 接线替身：learnRecord 记下每次调用，把新的一句排在最前；learnLatest 取最前一条未过期的，过期口径同 core 的 fresh（相差不超过 24 小时）。
+     * 真实的去空白与 10 条上限在 crates/core/src/learn.rs，由 Rust 单测覆盖。
+     *
+     * Wiring stand-ins: learnRecord logs each call and puts the new sentence first; learnLatest reads the first unexpired one,
+     * using core's fresh rule (at most 24 hours old). Blank skipping and the 10-item cap live in crates/core/src/learn.rs and
+     * are covered by Rust tests.
+     */
+    data class Record(val json: String, val text: String, val at: Long, val packageName: String)
+    val records = mutableListOf<Record>()
+    fun learnRecord(json: String, text: String, at: Long, packageName: String): String {
+        records += Record(json, text, at, packageName)
+        val item = "{\"text\":\"$text\",\"at\":$at,\"package\":\"$packageName\"}"
+        return if (json.isEmpty() || json == "[]") "[$item]" else "[$item," + json.removePrefix("[")
+    }
+    fun learnLatest(json: String, now: Long) = Regex("\"text\":\"([^\"]*)\",\"at\":(-?\\d+)")
+        .findAll(json)
+        .firstOrNull { now - it.groupValues[2].toLong() <= 24 * 60 * 60 }
+        ?.groupValues?.get(1) ?: ""
+
+    /**
+     * 接线替身：learnDiff 只掐掉相同的头尾，剩下的一段当作一条学到的候选；learnAdd 把候选接在规则表后面并记下参数。
+     * 真实的逐字比对、去重与条数上限在 crates/core/src/learn.rs，由 Rust 单测覆盖。
+     *
+     * Wiring stand-ins: learnDiff trims the shared head and tail and offers the rest as one learned candidate; learnAdd
+     * appends the candidates to the rule table and logs its arguments. The real character diff, dedup and cap live in
+     * crates/core/src/learn.rs and are covered by Rust tests.
+     */
+    fun learnDiff(before: String, after: String): String {
+        val head = before.commonPrefixWith(after).length
+        val tail = before.drop(head).commonSuffixWith(after.drop(head)).length
+        val from = before.substring(head, before.length - tail)
+        val to = after.substring(head, after.length - tail)
+        val candidates = if (from.isEmpty()) "" else "{\"rule\":{\"from\":\"$from\",\"to\":\"$to\",\"source\":\"learned\"},\"occurrences\":1}"
+        return "{\"candidates\":[$candidates],\"too_large\":false}"
+    }
+    val adds = mutableListOf<Pair<String, String>>()
+    /** 模拟 JNI 出错：真实 learnAdd 此时返回空串 */
+    var learnAddFails = false
+    fun learnAdd(rules: String, candidates: String): String {
+        adds += rules to candidates
+        if (learnAddFails) return ""
+        if (rules.isEmpty() || rules == "[]") return candidates
+        return rules.removeSuffix("]") + "," + candidates.removePrefix("[")
     }
 }

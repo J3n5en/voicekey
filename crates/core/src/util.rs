@@ -76,7 +76,7 @@ pub fn strip_punctuation(text: &str) -> String {
 
 const PUNCT: &str = ",.!?;:\"'()[]，。！？；：、“”‘’（）【】《》〈〉「」『』…—～·・";
 
-fn is_punct(c: char) -> bool {
+pub fn is_punct(c: char) -> bool {
     PUNCT.contains(c)
 }
 

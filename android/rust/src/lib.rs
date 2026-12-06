@@ -411,3 +411,67 @@ pub extern "system" fn Java_j3_voicekey_Native_applyReplacements(
     let s = string(&mut env, &text).map(|t| lexicon::replace(&t, &rules)).unwrap_or_default();
     jstring_of(&mut env, &s)
 }
+
+/// 记一次上屏，规则同桌面端（crates/core/src/learn.rs）：空白不记、剪掉 24 小时前的、最多 10 条。
+/// json 为原记录（空串或坏 JSON 视为没有记录），package 为空串视为不知道目标应用；返回新记录 JSON
+#[no_mangle]
+pub extern "system" fn Java_j3_voicekey_Native_learnRecord(
+    mut env: JNIEnv,
+    _: JClass,
+    json: JString,
+    text: JString,
+    at: jlong,
+    package: JString,
+) -> jstring {
+    let json = string(&mut env, &json).unwrap_or_default();
+    let package = string(&mut env, &package).unwrap_or_default();
+    let package = Some(package.as_str()).filter(|p| !p.is_empty());
+    let s = string(&mut env, &text)
+        .map(|t| learn::record_json(&json, &t, at, package))
+        .unwrap_or_default();
+    jstring_of(&mut env, &s)
+}
+
+/// 最近一条未过期的上屏文本，now 为 unix 秒；没有可纠正的返回空串
+#[no_mangle]
+pub extern "system" fn Java_j3_voicekey_Native_learnLatest(
+    mut env: JNIEnv,
+    _: JClass,
+    json: JString,
+    now: jlong,
+) -> jstring {
+    let s = string(&mut env, &json)
+        .map(|j| learn::latest_text(&j, now))
+        .unwrap_or_default();
+    jstring_of(&mut env, &s)
+}
+
+/// 上屏原句与用户改好的句子逐字比对，返回 Diff JSON：{"candidates":[{"rule":{…},"occurrences":N}],"too_large":false}
+#[no_mangle]
+pub extern "system" fn Java_j3_voicekey_Native_learnDiff(
+    mut env: JNIEnv,
+    _: JClass,
+    before: JString,
+    after: JString,
+) -> jstring {
+    let s = match (string(&mut env, &before), string(&mut env, &after)) {
+        (Some(b), Some(a)) => learn::diff_json(&b, &a),
+        _ => String::new(),
+    };
+    jstring_of(&mut env, &s)
+}
+
+/// 把勾选的候选规则并进词表：只按 (错词, 正确词) 去重、不覆盖手填规则、条数上限同个人词表；返回合并后的规则表 JSON
+#[no_mangle]
+pub extern "system" fn Java_j3_voicekey_Native_learnAdd(
+    mut env: JNIEnv,
+    _: JClass,
+    rules: JString,
+    candidates: JString,
+) -> jstring {
+    let s = match (string(&mut env, &rules), string(&mut env, &candidates)) {
+        (Some(r), Some(c)) => learn::add_json(&r, &c),
+        _ => String::new(),
+    };
+    jstring_of(&mut env, &s)
+}
