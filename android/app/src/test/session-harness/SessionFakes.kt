@@ -99,6 +99,8 @@ object Native {
         finished.clear()
         jev.clear()
         jevError = "disabled"
+        replaceCalls = 0
+        lastRules = ""
         stripCalls = 0
         trailingCalls = 0
         nextHandle = 1L
@@ -142,5 +144,39 @@ object Native {
     fun stripTrailingPunctuation(text: String): String {
         trailingCalls++
         return text.trimEnd().trimEnd('。', '！', '？')
+    }
+
+    /**
+     * 接线替身：只做「最长优先、单次扫描」的最小替换，用来验证规则真的从 Prefs 走到了上屏路径，
+     * 以及「先替换、后标点」的顺序。真实规则在 crates/core/src/lexicon.rs，由 Rust 单测覆盖。
+     *
+     * Wiring stand-in: a minimal longest-first single-pass replacement, so tests prove the rules reach the
+     * insertion paths and that replacement runs before punctuation. The real rule lives in
+     * crates/core/src/lexicon.rs and is covered by Rust tests.
+     */
+    var replaceCalls = 0
+    var lastRules = ""
+    fun applyReplacements(text: String, rules: String): String {
+        replaceCalls++
+        lastRules = rules
+        val pairs = Regex("\"from\":\"([^\"]*)\",\"to\":\"([^\"]*)\"")
+            .findAll(rules)
+            .map { it.groupValues[1] to it.groupValues[2] }
+            .filter { it.first.isNotEmpty() }
+            .sortedByDescending { it.first.length }
+            .toList()
+        val out = StringBuilder()
+        var i = 0
+        while (i < text.length) {
+            val hit = pairs.firstOrNull { text.startsWith(it.first, i) }
+            if (hit == null) {
+                out.append(text[i])
+                i++
+            } else {
+                out.append(hit.second)
+                i += hit.first.length
+            }
+        }
+        return out.toString()
     }
 }

@@ -109,6 +109,11 @@ class Prefs(ctx: Context) {
             ?: if (sp.getBoolean("autoPunctuation", true)) PunctuationMode.Keep else PunctuationMode.Strip
         set(v) = sp.edit().putString("punctuationMode", v.id).apply()
 
+    /** 个人词表：JSON 数组 [{"from":"错词","to":"正确词"}]，上屏前由 core 替换；只存本机，不随语音请求发送 */
+    var replacements: String
+        get() = sp.getString("replacements", "") ?: ""
+        set(v) = sp.edit().putString("replacements", v).apply()
+
     /** 多渠道候选：点一条上屏并发送，长按只上屏；旧的 Jev 自动发送开关已合并到本开关（未写过 pickSend 时回退读旧值） */
     var pickSend: Boolean
         get() = if (sp.contains("pickSend")) sp.getBoolean("pickSend", false) else sp.getBoolean("jevSend", false)

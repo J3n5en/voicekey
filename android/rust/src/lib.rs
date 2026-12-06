@@ -397,3 +397,17 @@ pub extern "system" fn Java_j3_voicekey_Native_stripTrailingPunctuation(mut env:
     let s = string(&mut env, &text).map(|t| util::strip_trailing_punctuation(&t)).unwrap_or_default();
     jstring_of(&mut env, &s)
 }
+
+/// 上屏前按个人词表替换，规则同桌面端（crates/core/src/lexicon.rs）：最长匹配优先、单次扫描、区分大小写。
+/// rules 为 [{"from":"错词","to":"正确词"}]，空串或坏 JSON 视为没有规则，原样返回
+#[no_mangle]
+pub extern "system" fn Java_j3_voicekey_Native_applyReplacements(
+    mut env: JNIEnv,
+    _: JClass,
+    text: JString,
+    rules: JString,
+) -> jstring {
+    let rules = string(&mut env, &rules).map(|j| lexicon::parse_rules(&j)).unwrap_or_default();
+    let s = string(&mut env, &text).map(|t| lexicon::replace(&t, &rules)).unwrap_or_default();
+    jstring_of(&mut env, &s)
+}
