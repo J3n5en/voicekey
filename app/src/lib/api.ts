@@ -13,6 +13,8 @@ import bageshuo from "../assets/logos/bageshuo.png";
 export type Channel = "doubao" | "wetype" | "qwen" | "baidu" | "sogou" | "iflytek" | "chatterfly" | "qwenapp" | "bageshuo" | "offline" | "wetypeoffline" | "all";
 export interface Shortcut { code: number; mods: number; name: string }
 export interface Combo { codes: number[]; name: string }
+/** 个人词表的一条：错词 → 正确词；上屏前按最长匹配替换 */
+export interface Rule { from: string; to: string }
 export interface JevConfig {
   mode: "off" | "official" | "yce"; key: string; endpoint: string; model: string; pool: string;
   selectionThreshold: "half" | "twoThirds" | "all"; selectionWaitMs: number;
@@ -40,7 +42,7 @@ export interface Settings {
   soundEnabled: boolean; soundStart: string; soundProcessing: string; soundError: string;
   autostart: boolean; theme: string; lowerSystemVolume: boolean; lowerSystemVolumePercent: number; onboarded: boolean;
   jev: JevConfig; llm: LlmConfig; historyEnabled: boolean; historyLimit: number; punctuationMode: "keep" | "trailing" | "strip";
-  forcePasteWithoutTarget: boolean; copyOutput: boolean;
+  forcePasteWithoutTarget: boolean; copyOutput: boolean; replacements: Rule[];
 }
 export interface HistoryEntry { text: string; ts: number; channel: Channel; delivered: boolean }
 export interface HistoryView { items: HistoryEntry[]; sel: number; enabled: boolean }
