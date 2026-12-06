@@ -41,6 +41,9 @@ object Native {
     /** 上屏前只去句尾标点，规则同桌面端：句中逗号、顿号、分号、冒号保留 */
     external fun stripTrailingPunctuation(text: String): String
 
+    /** 上屏前按个人词表替换（最长匹配优先、单次扫描、区分大小写）；rules 为 [{"from":"错词","to":"正确词"}]，空或坏 JSON 原样返回 */
+    external fun applyReplacements(text: String, rules: String): String
+
     /** Jev 智能选择配置自检；可用返回 null，否则返回原因文本 */
     external fun jevCheck(config: String): String?
 

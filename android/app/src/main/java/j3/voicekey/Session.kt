@@ -326,11 +326,17 @@ class Session(private val svc: VoiceService) {
         }
     }
 
-    /** 上屏文本：按「上屏标点」档位处理；只用于真正写入输入框的文字，识别结果本身与候选框不变 */
-    private fun out(text: String) = when (App.prefs.punctuationMode) {
-        PunctuationMode.Keep -> text
-        PunctuationMode.Trailing -> Native.stripTrailingPunctuation(text)
-        PunctuationMode.Strip -> Native.stripPunctuation(text)
+    /**
+     * 上屏文本：先按个人词表替换，再按「上屏标点」档位处理；只用于真正写入输入框的文字，识别结果本身与候选框不变。
+     * 顺序与桌面端一致（core 的 lexicon::prepare_output）：先替换、后标点，带标点的错词才匹配得上。
+     */
+    private fun out(text: String): String {
+        val replaced = Native.applyReplacements(text, App.prefs.replacements)
+        return when (App.prefs.punctuationMode) {
+            PunctuationMode.Keep -> replaced
+            PunctuationMode.Trailing -> Native.stripTrailingPunctuation(replaced)
+            PunctuationMode.Strip -> Native.stripPunctuation(replaced)
+        }
     }
 
     /** 选一行上屏，send 时随后点发送；还在识别的行先结束录音，定稿后自动上屏 */

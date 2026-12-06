@@ -1,9 +1,20 @@
 <script lang="ts">
   import { app, save } from "../lib/store.svelte";
+  import { untrack } from "svelte";
+  import type { Rule } from "../lib/api";
   const s = $derived(app.s!);
   const all = $derived(s.channel === "all");
   const panelModes = [["remember", "记住上次"], ["collapsed", "默认收起"], ["expanded", "默认展开"]] as const;
   const punctModes = [["keep", "保留全部"], ["trailing", "只去句尾"], ["strip", "去掉全部"]] as const;
+
+  // 规则行编辑本地草稿，失焦或增删时才写回设置；上限与 crates/core/src/lexicon.rs 的 MAX_RULES 一致
+  const MAX_RULES = 200;
+  const MAX_FROM = 32;
+  const MAX_TO = 64;
+  const blank = (): Rule => ({ from: "", to: "" });
+  // 只在打开页面时读一次设置，之后以本地草稿为准：保存回的 settings 事件不会把用户正在编辑的行改掉
+  let rows = $state<Rule[]>(untrack(() => s.replacements.map((r) => ({ ...r }))));
+  const commit = () => save({ replacements: rows.map((r) => ({ ...r })) });
 </script>
 
 <h2>输出</h2>
@@ -42,3 +53,35 @@
     <button class="sw" class:on={s.copyOutput} onclick={() => save({ copyOutput: !s.copyOutput })} aria-label="上屏同时复制到剪贴板"></button>
   </div>
 </div>
+
+<div class="group">
+  <div class="row">
+    <div class="lbl">自定义替换<small>识别出的错词在上屏前换成正确词，只存本机，不随语音请求发送。先替换再按「上屏标点」清理；最长匹配优先，同时有「恩锁科技→EnsoCode」和「恩锁→Enso」时「恩锁科技」只换成 EnsoCode；区分大小写。</small></div>
+  </div>
+  <div class="row col">
+    {#each rows as r, i}
+      <div class="pair">
+        <input class="in" type="text" spellcheck="false" maxlength={MAX_FROM} aria-label="错词" placeholder="错词，例如 恩锁" bind:value={r.from} onblur={commit} />
+        <input class="in" type="text" spellcheck="false" maxlength={MAX_TO} aria-label="正确词" placeholder="正确词，例如 Enso" bind:value={r.to} onblur={commit} />
+        <button class="btn" onclick={() => { rows.splice(i, 1); commit(); }}>删除</button>
+      </div>
+    {/each}
+    {#if rows.length < MAX_RULES}
+      <button class="btn" onclick={() => { rows.push(blank()); commit(); }}>添加一条</button>
+    {:else}
+      <small class="err">最多 {MAX_RULES} 条；先删掉几条再加</small>
+    {/if}
+    <small>单条错词最多 {MAX_FROM} 字、正确词最多 {MAX_TO} 字；错词首尾的空白会被去掉，正确词原样上屏</small>
+  </div>
+</div>
+
+<style>
+  .in { width: 280px; flex: none; border: 1px solid var(--line); background: var(--card2); border-radius: var(--rs); padding: 5px 10px; outline: none; -webkit-user-select: text; user-select: text; cursor: text; }
+  .in:focus { border-color: var(--accent); }
+  .in::placeholder { color: var(--fg3); }
+  .row.col { flex-direction: column; align-items: stretch; gap: 6px; }
+  .row.col small { color: var(--fg3); font-size: 11.5px; }
+  .row.col small.err { color: var(--err); }
+  .pair { display: flex; gap: 6px; align-items: center; }
+  .pair .in { flex: 1; width: auto; min-width: 0; }
+</style>

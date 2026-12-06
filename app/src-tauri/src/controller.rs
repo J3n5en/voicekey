@@ -13,6 +13,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tauri::async_runtime::JoinHandle;
 use voicekey_core::audio::Recorder;
 use voicekey_core::jev::{Config as JevConfig, SelectionThreshold};
+use voicekey_core::lexicon;
 use voicekey_core::{BageshuoEngine, BaiduEngine, ChatterflyEngine, DoubaoEngine, Engine, IflyEngine, QwenAppEngine, QwenEngine, SogouEngine, WeTypeEngine};
 use voicekey_platform::{self as pf, Special, Typer};
 
@@ -537,13 +538,17 @@ fn record_streamed_final(app: &AppHandle, text: &str, ch: Channel) {
 
 /// 能输入（或开启强制上屏）就粘贴；否则只写剪贴板，并用和 insert() 相同的浮层提示。结果同时记入识别历史。
 fn deliver_text(app: &AppHandle, text: &str, ch: Channel) -> bool {
-    let mode = app.state::<AppState>().settings.read().unwrap().punctuation_mode;
-    let text = &mode.apply(text);
+    // 个人词表先替换，再按标点档清理；顺序与 Android 的 Session.out() 一致
+    let text = {
+        let state = app.state::<AppState>();
+        let settings = state.settings.read().unwrap();
+        lexicon::prepare_output(text, &settings.replacements, settings.punctuation_mode)
+    };
     if text.is_empty() {
         return false;
     }
-    let ok = paste_or_copy(app, text, ch);
-    crate::history::record(app, text, ch, ok);
+    let ok = paste_or_copy(app, &text, ch);
+    crate::history::record(app, &text, ch, ok);
     ok
 }
 
@@ -594,7 +599,8 @@ impl Ctl {
 
     /// 上屏前按「上屏标点」档位处理；只用于真正写入焦点/剪贴板/历史的文字
     fn output_text(&self, text: String) -> String {
-        self.settings.read().unwrap().punctuation_mode.apply(&text)
+        let settings = self.settings.read().unwrap();
+        lexicon::prepare_output(&text, &settings.replacements, settings.punctuation_mode)
     }
 
     fn handle(&mut self, m: Msg) {

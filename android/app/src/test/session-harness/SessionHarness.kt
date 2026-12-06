@@ -878,5 +878,55 @@ fun main() {
         check(Native.stripCalls > 0)
     }
 
+    test("个人词表：上屏前把错词换成正确词") {
+        val f = Fixture {
+            App.prefs.channel = Channel.A
+            App.prefs.replacements = """[{"from":"恩锁","to":"Enso"}]"""
+        }
+        f.final(Channel.A, "我用恩锁识别。")
+        equal(listOf("我用Enso识别。"), f.svc.inserted)
+        equal(1, Native.replaceCalls)
+    }
+
+    test("个人词表：最长匹配优先，「恩锁科技」不会先被「恩锁」吃掉") {
+        val f = Fixture {
+            App.prefs.channel = Channel.A
+            App.prefs.replacements = """[{"from":"恩锁","to":"Enso"},{"from":"恩锁科技","to":"EnsoCode"}]"""
+        }
+        f.final(Channel.A, "恩锁科技和恩锁")
+        equal(listOf("EnsoCode和Enso"), f.svc.inserted)
+    }
+
+    test("个人词表：先替换、后按标点档清理，带标点的错词也能命中") {
+        val f = Fixture {
+            App.prefs.channel = Channel.A
+            App.prefs.punctuationMode = PunctuationMode.Strip
+            App.prefs.replacements = """[{"from":"恩锁。","to":"Enso"}]"""
+        }
+        f.final(Channel.A, "恩锁。好。")
+        equal(listOf("Enso好"), f.svc.inserted)
+        equal(1, Native.replaceCalls)
+        equal(1, Native.stripCalls)
+    }
+
+    test("个人词表：没有规则时原样上屏，仍走一次替换") {
+        val f = Fixture { App.prefs.channel = Channel.A }
+        equal("", App.prefs.replacements)
+        f.final(Channel.A, "你好，世界。")
+        equal(listOf("你好，世界。"), f.svc.inserted)
+        equal(1, Native.replaceCalls)
+        equal("", Native.lastRules)
+    }
+
+    test("个人词表：边说边上屏的中间结果同样替换") {
+        val f = Fixture {
+            App.prefs.channel = Channel.A
+            App.prefs.streaming = true
+            App.prefs.replacements = """[{"from":"恩锁","to":"Enso"}]"""
+        }
+        f.emit(Channel.A, Native.PARTIAL, "恩锁")
+        equal(listOf("Enso"), Typer.updates.distinct())
+    }
+
     println("$passed deterministic Session tests passed (real Session.kt; Android/Native fakes).")
 }

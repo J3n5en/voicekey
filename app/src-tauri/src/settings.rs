@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use voicekey_core::account::Login;
+use voicekey_core::lexicon::{self, Rule};
 use voicekey_core::util::{data_file, PunctuationMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -177,6 +178,9 @@ pub struct Settings {
     pub history_limit: u32,
     /// 上屏标点档位；默认保留全部，候选池与 Jev 仍用原文
     pub punctuation_mode: PunctuationMode,
+    /// 个人词表：上屏前把「错词」换成「正确词」，先替换再按标点档清理。
+    /// 只存本机 settings.json，不随任何语音识别请求外发。
+    pub replacements: Vec<Rule>,
     /// 旧版布尔 stripPunctuation：只读不写回，sanitize 时迁移到 punctuation_mode
     #[serde(rename = "stripPunctuation", skip_serializing)]
     legacy_strip_punctuation: Option<bool>,
@@ -218,6 +222,7 @@ impl Default for Settings {
             history_enabled: false,
             history_limit: HISTORY_LIMIT_DEFAULT,
             punctuation_mode: PunctuationMode::Keep,
+            replacements: Vec::new(),
             legacy_strip_punctuation: None,
             force_paste_without_target: false,
             copy_output: false,
@@ -276,6 +281,8 @@ impl Settings {
         if let Some(legacy) = self.legacy_strip_punctuation.take() {
             self.punctuation_mode = PunctuationMode::from_legacy_strip(legacy);
         }
+        // 词表越界只在设置层截断，上屏时不检查也不报错
+        lexicon::sanitize(&mut self.replacements);
         for (id, default) in [
             (&mut self.sound_start, crate::sound::DEFAULT_START),
             (&mut self.sound_processing, crate::sound::DEFAULT_PROCESSING),
@@ -427,6 +434,38 @@ mod tests {
         let mut back: Settings = serde_json::from_value(v).unwrap();
         back.sanitize();
         assert_eq!(back.punctuation_mode, PunctuationMode::Trailing);
+    }
+
+    /// 老配置（本地 main 停在旧版）没有 replacements 字段：整份配置照常读出来，词表为空
+    #[test]
+    fn legacy_config_without_replacements_reads_as_empty_table() {
+        let s: Settings =
+            serde_json::from_str(r#"{"channel":"doubao","mic":"","punctuationMode":"strip"}"#).unwrap();
+        assert!(s.replacements.is_empty());
+        assert_eq!(s.punctuation_mode, PunctuationMode::Strip);
+        // 磁盘上的老 settings.json 缺字段时同样不失败
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("replacements");
+        let mut old: Settings = serde_json::from_value(value).unwrap();
+        old.sanitize();
+        assert!(old.replacements.is_empty());
+    }
+
+    #[test]
+    fn replacements_round_trip_and_sanitize_to_limits() {
+        let s = Settings { replacements: vec![Rule::new(" 恩锁 ", " Enso ")], ..Settings::default() };
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["replacements"], serde_json::json!([{"from":" 恩锁 ","to":" Enso "}]));
+        let mut back: Settings = serde_json::from_value(v).unwrap();
+        back.sanitize();
+        // 错词去空白，正确词原样（可能是有意的空格）
+        assert_eq!(back.replacements, vec![Rule::new("恩锁", " Enso ")]);
+        // 超限：读入后截断到上限，不解析失败也不抛异常
+        let many: Vec<Rule> =
+            (0..lexicon::MAX_RULES + 5).map(|i| Rule::new(format!("错{i}"), String::from("对"))).collect();
+        let mut over = Settings { replacements: many, ..Settings::default() };
+        over.sanitize();
+        assert_eq!(over.replacements.len(), lexicon::MAX_RULES);
     }
 
     #[test]
