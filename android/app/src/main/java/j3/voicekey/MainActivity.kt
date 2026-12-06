@@ -129,7 +129,7 @@ private fun Screen(tick: Int, refresh: () -> Unit) {
     var channel by remember { mutableStateOf(p.channel) }
     var multi by remember { mutableStateOf(p.multi.toSet()) }
     var streaming by remember { mutableStateOf(p.streaming) }
-    var autoPunct by remember { mutableStateOf(p.autoPunctuation) }
+    var punct by remember { mutableStateOf(p.punctuationMode) }
     var pickSend by remember { mutableStateOf(p.pickSend) }
     var silence by remember { mutableFloatStateOf(p.silence) }
     var silenceStop by remember { mutableStateOf(p.silenceStop) }
@@ -279,9 +279,10 @@ private fun Screen(tick: Int, refresh: () -> Unit) {
                 streaming = it
                 p.streaming = it
             }
-            Toggle("自动标点", if (autoPunct) "按模型判断给识别结果加标点；想自己打标点时关掉" else "上屏前删掉逗号、句号等标点；小数点、千分位、时间和网址中的符号保留", autoPunct) {
-                autoPunct = it
-                p.autoPunctuation = it
+            Text("上屏标点", style = MaterialTheme.typography.titleSmall)
+            for (m in PunctuationMode.entries) Choice(m.label, m.desc, punct == m) {
+                punct = m
+                p.punctuationMode = m
             }
         }
 

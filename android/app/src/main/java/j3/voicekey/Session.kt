@@ -326,8 +326,12 @@ class Session(private val svc: VoiceService) {
         }
     }
 
-    /** 上屏文本：关闭「自动标点」时去掉句读标点；只用于真正写入输入框的文字，识别结果本身与候选框不变 */
-    private fun out(text: String) = if (App.prefs.autoPunctuation) text else Native.stripPunctuation(text)
+    /** 上屏文本：按「上屏标点」档位处理；只用于真正写入输入框的文字，识别结果本身与候选框不变 */
+    private fun out(text: String) = when (App.prefs.punctuationMode) {
+        PunctuationMode.Keep -> text
+        PunctuationMode.Trailing -> Native.stripTrailingPunctuation(text)
+        PunctuationMode.Strip -> Native.stripPunctuation(text)
+    }
 
     /** 选一行上屏，send 时随后点发送；还在识别的行先结束录音，定稿后自动上屏 */
     fun choose(i: Int, send: Boolean = false) {

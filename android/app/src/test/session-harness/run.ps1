@@ -16,7 +16,7 @@ if (-not $stdlib) {
         Select-Object -First 1
 }
 if (-not $stdlib) { throw 'Kotlin standard library not found' }
-$productionSources = @('Session.kt', 'Prefs.kt', 'JevSelectionTiming.kt') | ForEach-Object {
+$productionSources = @('Session.kt', 'Prefs.kt', 'JevSelectionTiming.kt', 'PunctuationMode.kt') | ForEach-Object {
     (Resolve-Path "$PSScriptRoot/../../main/java/j3/voicekey/$_").Path
 }
 $testSources = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.kt' | ForEach-Object { $_.FullName })

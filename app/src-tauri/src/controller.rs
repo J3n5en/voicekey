@@ -535,19 +535,10 @@ fn record_streamed_final(app: &AppHandle, text: &str, ch: Channel) {
     }
 }
 
-/// 上屏前按设置去除标点；只用于真正写入焦点/剪贴板/历史的文字
-fn output_text(strip: bool, text: String) -> String {
-    if strip {
-        voicekey_core::util::strip_punctuation(&text)
-    } else {
-        text
-    }
-}
-
 /// 能输入（或开启强制上屏）就粘贴；否则只写剪贴板，并用和 insert() 相同的浮层提示。结果同时记入识别历史。
 fn deliver_text(app: &AppHandle, text: &str, ch: Channel) -> bool {
-    let strip = app.state::<AppState>().settings.read().unwrap().strip_punctuation;
-    let text = &output_text(strip, text.to_owned());
+    let mode = app.state::<AppState>().settings.read().unwrap().punctuation_mode;
+    let text = &mode.apply(text);
     if text.is_empty() {
         return false;
     }
@@ -601,8 +592,9 @@ impl Ctl {
         self.settings.read().unwrap().clone()
     }
 
+    /// 上屏前按「上屏标点」档位处理；只用于真正写入焦点/剪贴板/历史的文字
     fn output_text(&self, text: String) -> String {
-        output_text(self.settings.read().unwrap().strip_punctuation, text)
+        self.settings.read().unwrap().punctuation_mode.apply(&text)
     }
 
     fn handle(&mut self, m: Msg) {
