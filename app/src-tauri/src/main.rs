@@ -347,7 +347,8 @@ fn main() {
             pick_ready, pick_expand, pick_choose, pick_choose_final, pick_key, pick_resize, compare_toggle, meter, open_url, model_download,
             update_check, update_install, jev_test, llm_test, llm_check_url, llm_preview_prompt,
             preview_sound, list_sounds,
-            account_save, account_login, account_logout, get_recognition_history, clear_recognition_history
+            account_save, account_login, account_logout, get_recognition_history, clear_recognition_history,
+            controller::learn_recent, controller::learn_diff, controller::learn_add, controller::learn_clear
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]

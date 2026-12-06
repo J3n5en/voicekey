@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -35,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -55,7 +57,9 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -65,12 +69,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -79,10 +86,14 @@ import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
     private var tick by mutableIntStateOf(0)
+    /** 从「刚才上屏」通知点进来，设置页打开后直接弹出纠正对话框；弹过即清 */
+    private var correctLast by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // 旋转等重建时 intent 还是那一个，只认第一次创建
+        if (savedInstanceState == null) correctLast = wantsCorrection(intent)
         setContent {
             val dark = isSystemInDarkTheme()
             val scheme = when {
@@ -92,10 +103,22 @@ class MainActivity : ComponentActivity() {
                 else -> lightColorScheme()
             }
             MaterialTheme(colorScheme = scheme) {
-                Surface(Modifier.fillMaxSize()) { Screen(tick) { tick++ } }
+                Surface(Modifier.fillMaxSize()) { Screen(tick, correctLast, { correctLast = false }) { tick++ } }
             }
         }
     }
+
+    /** singleTask：设置页已开着时，点通知走这里 */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (wantsCorrection(intent)) correctLast = true
+    }
+
+    /** 从最近任务里重开会带回当初那个 intent，不算；学习已关也不弹 */
+    private fun wantsCorrection(i: Intent?): Boolean =
+        i != null && i.getBooleanExtra(CORRECT_LAST, false) &&
+            (i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0 && App.prefs.learnFromCorrections
 
     override fun onResume() {
         super.onResume()
@@ -116,7 +139,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Screen(tick: Int, refresh: () -> Unit) {
+private fun Screen(tick: Int, correctLast: Boolean, onCorrectOpened: () -> Unit, refresh: () -> Unit) {
     val ctx = LocalContext.current
     val p = App.prefs
     val mic = remember(tick) { ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED }
@@ -148,6 +171,17 @@ private fun Screen(tick: Int, refresh: () -> Unit) {
     var bubble by remember { mutableStateOf(p.bubble) }
     var bubbleAlways by remember { mutableStateOf(p.bubbleAlways) }
     var trial by remember { mutableStateOf("") }
+    var learn by remember { mutableStateOf(p.learnFromCorrections) }
+    var recent by remember { mutableStateOf(p.recentInsertions) }
+    DisposableEffect(Unit) {
+        // 上屏记录由无障碍服务写入；设置页开着时（比如在「试一试」里说话）也要跟着刷新
+        val l = SharedPreferences.OnSharedPreferenceChangeListener { _, k -> if (k == "recentInsertions") recent = p.recentInsertions }
+        p.sp.registerOnSharedPreferenceChangeListener(l)
+        onDispose { p.sp.unregisterOnSharedPreferenceChangeListener(l) }
+    }
+    val latest = remember(recent, tick) { Native.learnLatest(recent, System.currentTimeMillis() / 1000) }
+    // 纠正学到规则后加一，让下面的自定义替换列表重新读词表，免得旧列表一保存就把新规则盖掉
+    var rulesVersion by remember { mutableIntStateOf(0) }
 
     Column(
         Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -167,6 +201,11 @@ private fun Screen(tick: Int, refresh: () -> Unit) {
                 Text("清理后台或强行停止 VoiceKey 后，系统会自动关掉它的无障碍服务。重新开启后，建议完成下方「后台保活」设置。", style = MaterialTheme.typography.bodySmall, color = c)
                 Button({ ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("去开启") }
             }
+        }
+
+        if (learn) {
+            CorrectionCard(latest, correctLast, onCorrectOpened) { rulesVersion++ }
+            LearnedRules { rulesVersion++ }
         }
 
         Section("准备") {
@@ -285,7 +324,21 @@ private fun Screen(tick: Int, refresh: () -> Unit) {
                 punct = m
                 p.punctuationMode = m
             }
-            ReplacementsEditor()
+            // 两份数据分开说：上屏原文只是纠正对比的材料，会过期；确认过的规则进了词表就一直在
+            Toggle(
+                "从我的纠正中学习",
+                if (learn) "在最上面改对刚才上屏的一句，记下错词 → 正确词。\n最近上屏记录：最多 10 条，只存本机，24 小时后自动清理，只用于纠正对比；清除它不影响已学到的规则。\n已学到的规则：永久保存，可随时撤销。"
+                else "已关闭，不再记录上屏原文；已学到的规则照常生效，可随时撤销。",
+                learn,
+            ) {
+                learn = it
+                Corrections.setLearning(ctx, it)
+            }
+            if (learn) TextButton({
+                Corrections.clear(ctx)
+                Toast.makeText(ctx, "已清除最近上屏记录，已学到的规则不受影响", Toast.LENGTH_SHORT).show()
+            }) { Text("清除最近上屏记录") }
+            key(rulesVersion) { ReplacementsEditor() }
         }
 
         Section("试一试") {
@@ -336,7 +389,16 @@ private fun serializeJevPool(rows: List<JevRow>): String {
     }.joinToString("\n")
 }
 
-private data class ReplacementRow(val from: String, val to: String)
+/** source 为 "manual"（手填）或 "learned"（从纠正里学到），对应 core 的 lexicon::RuleSource */
+private data class ReplacementRow(val from: String, val to: String, val source: String)
+
+private const val LEARNED = "learned"
+
+/** 「刚才上屏」通知点进来时带的 extra：打开设置页后直接弹出纠正对话框 */
+const val CORRECT_LAST = "correctLast"
+
+/** 「最近学到」最多列几条，其余在自定义替换里 */
+private const val RECENT_LEARNED = 5
 
 /** 规则条数与单条长度上限与 core 一致（crates/core/src/lexicon.rs 的 MAX_RULES / MAX_*_CHARS） */
 private const val REPLACEMENT_LIMIT = 200
@@ -348,13 +410,15 @@ private fun parseReplacements(text: String): List<ReplacementRow> = runCatching 
     val a = JSONArray(text)
     (0 until a.length()).map { i ->
         val o = a.getJSONObject(i)
-        ReplacementRow(o.optString("from"), o.optString("to"))
+        ReplacementRow(o.optString("from"), o.optString("to"), o.optString("source", "manual"))
     }
 }.getOrDefault(emptyList())
 
-/** 行列表 → 与桌面端 settings.json 相同的 [{"from":…,"to":…}]；空错词的行保留，core 匹配时忽略 */
+/** 行列表 → 与桌面端 settings.json 相同的 [{"from":…,"to":…}]；学到的规则在 to 之后多写 "source":"learned"，手填的不写；空错词的行保留，core 匹配时忽略 */
 private fun serializeReplacements(rows: List<ReplacementRow>): String =
-    JSONArray().apply { rows.forEach { put(JSONObject().put("from", it.from).put("to", it.to)) } }.toString()
+    JSONArray().apply {
+        rows.forEach { r -> put(JSONObject().put("from", r.from).put("to", r.to).apply { if (r.source == LEARNED) put("source", LEARNED) }) }
+    }.toString()
 
 /**
  * 个人词表：错词 → 正确词，上屏前由 core 替换；只存本机，不随语音识别请求发送。
@@ -371,8 +435,12 @@ private fun ReplacementsEditor() {
         Text("自定义替换", style = MaterialTheme.typography.titleSmall)
         Hint("识别出的错词在上屏前换成正确词，只存本机。先替换再按上面的标点档处理；最长匹配优先：同时有「恩锁科技→EnsoCode」和「恩锁→Enso」时「恩锁科技」只换成 EnsoCode；区分大小写。")
         rows.forEachIndexed { i, r ->
+            val learned = r.source == LEARNED
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (learned) Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(4.dp)) {
+                        Text("学到", Modifier.padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall)
+                    }
                     OutlinedTextField(
                         r.from, { rows[i] = r.copy(from = it.take(REPLACEMENT_FROM_CHARS)); save() }, Modifier.fillMaxWidth(),
                         label = { Text("错词") }, placeholder = { Text("例如 恩锁") }, singleLine = true,
@@ -382,16 +450,186 @@ private fun ReplacementsEditor() {
                         label = { Text("正确词") }, placeholder = { Text("例如 Enso") }, singleLine = true,
                     )
                 }
-                TextButton({ rows.removeAt(i); save() }) { Text("删除") }
+                // 学到的规则就在这张表里，撤销即删掉这一条
+                TextButton({ rows.removeAt(i); save() }) { Text(if (learned) "撤销" else "删除") }
             }
         }
         if (rows.size < REPLACEMENT_LIMIT) {
-            OutlinedButton({ rows.add(ReplacementRow("", "")); save() }) { Text("添加一条") }
+            OutlinedButton({ rows.add(ReplacementRow("", "", "manual")); save() }) { Text("添加一条") }
         } else {
             Hint("最多 $REPLACEMENT_LIMIT 条；先删掉几条再加")
         }
         Hint("单条错词最多 $REPLACEMENT_FROM_CHARS 字、正确词最多 $REPLACEMENT_TO_CHARS 字；错词首尾的空白会被去掉，正确词原样上屏")
     }
+}
+
+/** 纠正对话框走到哪一步：改句子（带着打开时的原句）→ 勾选比对出的候选 */
+private sealed interface Correcting {
+    class Edit(val before: String) : Correcting
+    class Pick(val candidates: List<LearnCandidate>, val tooLarge: Boolean) : Correcting
+}
+
+/** core learn::Diff 的一条候选：to 为空即删掉该词；occurrences 为错词在原句出现的次数 */
+private data class LearnCandidate(val from: String, val to: String, val occurrences: Int)
+
+/** core learn::diff_json → (候选, 是否有改动因太长被丢弃)；坏 JSON 视为没有候选 */
+private fun parseDiff(json: String): Pair<List<LearnCandidate>, Boolean> = runCatching {
+    val o = JSONObject(json)
+    val a = o.getJSONArray("candidates")
+    (0 until a.length()).map { i ->
+        val c = a.getJSONObject(i)
+        val r = c.getJSONObject("rule")
+        LearnCandidate(r.optString("from"), r.optString("to"), c.optInt("occurrences", 1))
+    } to o.optBoolean("too_large")
+}.getOrDefault(emptyList<LearnCandidate>() to false)
+
+/**
+ * 「纠正刚才那句」：把 VoiceKey 自己记下的最近一句改对，core 逐字比对出错词 → 正确词，勾选后并进个人词表。
+ * 不读别的应用的输入框，也不要新权限。
+ *
+ * Correct the last sentence: the user fixes the text VoiceKey itself recorded, core diffs it into wrong → right
+ * rules, and the checked ones join the personal vocabulary. No foreign input field is read and no permission is added.
+ */
+@Composable
+private fun CorrectionCard(last: String, open: Boolean, onOpened: () -> Unit, onLearned: () -> Unit) {
+    val ctx = LocalContext.current
+    val p = App.prefs
+    var step by remember { mutableStateOf<Correcting?>(null) }
+    // 从通知点进来：预填刚才那句直接打开；那句已过期就只把请求消掉，什么也不弹
+    LaunchedEffect(open) {
+        if (!open) return@LaunchedEffect
+        if (last.isNotEmpty()) step = Correcting.Edit(last)
+        onOpened()
+    }
+    Section("刚才上屏") {
+        if (last.isEmpty()) Hint("还没有记录") else Text(last, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Hint("识别错了就在这里改对，以后上屏自动换成正确词", Modifier.weight(1f))
+            Button({ step = Correcting.Edit(last) }, enabled = last.isNotEmpty()) { Text("纠正刚才那句") }
+        }
+    }
+    when (val s = step) {
+        // 按这一次打开分组：对话框开着时又从通知点进来，输入框要换成新的那句，不能留着上一句的改动
+        is Correcting.Edit -> key(s) { CorrectionEditDialog(s.before, { step = null }) { step = it } }
+        is Correcting.Pick -> CorrectionPickDialog(s, { step = null }) { chosen ->
+            step = null
+            val json = JSONArray().apply { chosen.forEach { put(JSONObject().put("from", it.from).put("to", it.to).put("source", LEARNED)) } }.toString()
+            val old = parseReplacements(p.replacements).toSet()
+            // JNI 出错时词表不动
+            val msg = if (!Corrections.learn(ctx, json)) "没能写进词表，请重试" else {
+                onLearned()
+                val added = parseReplacements(p.replacements).count { it !in old }
+                if (added > 0) "已记住 $added 条替换" else "没有新增：这些替换已在词表里，或词表已满 $REPLACEMENT_LIMIT 条"
+            }
+            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+        }
+        null -> {}
+    }
+}
+
+/**
+ * 「最近学到」：从纠正里学到的规则，新的在前，每条可单独撤销；和下面自定义替换里标着「学到」的是同一份词表。
+ *
+ * Recently learned: rules learned from corrections, newest first, each with its own undo. Same table as the rules
+ * marked learned in the custom replacements below.
+ */
+@Composable
+private fun LearnedRules(onUndo: () -> Unit) {
+    val p = App.prefs
+    var rules by remember { mutableStateOf(p.replacements) }
+    DisposableEffect(Unit) {
+        // 自定义替换每改一个字就存一次，跟着词表刷新，两处才不会对不上
+        val l = SharedPreferences.OnSharedPreferenceChangeListener { _, k -> if (k == "replacements") rules = p.replacements }
+        p.sp.registerOnSharedPreferenceChangeListener(l)
+        onDispose { p.sp.unregisterOnSharedPreferenceChangeListener(l) }
+    }
+    // 学到的规则接在词表末尾，倒过来就是新的在前；带上在词表里的位置，撤销时只删这一条
+    val learned = remember(rules) { parseReplacements(rules).withIndex().filter { it.value.source == LEARNED }.reversed() }
+    Section("最近学到") {
+        Hint("学到的规则永久保存，可随时撤销")
+        if (learned.isEmpty()) Hint("还没有学到规则")
+        learned.take(RECENT_LEARNED).forEach { (i, r) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${r.from} → ${r.to.ifEmpty { "（空）" }}", Modifier.weight(1f))
+                TextButton({
+                    val all = parseReplacements(p.replacements).toMutableList()
+                    // 位置上还是这一条才删，词表刚被别处改过就等刷新后再点
+                    if (all.getOrNull(i) == r) {
+                        all.removeAt(i)
+                        p.replacements = serializeReplacements(all)
+                        rules = p.replacements
+                        onUndo()
+                    }
+                }) { Text("撤销") }
+            }
+        }
+        if (learned.size > RECENT_LEARNED) Hint("共 ${learned.size} 条，其余在「上屏 → 自定义替换」里标着「学到」")
+    }
+}
+
+@Composable
+private fun CorrectionEditDialog(before: String, onDismiss: () -> Unit, onPick: (Correcting.Pick) -> Unit) {
+    var text by remember { mutableStateOf(before) }
+    var note by remember { mutableStateOf<String?>(null) }
+    val focus = remember { FocusRequester() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("纠正刚才那句") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Hint("把识别错的地方改对，确定后列出要记住的替换")
+                OutlinedTextField(text, { text = it; note = null }, Modifier.fillMaxWidth().focusRequester(focus), minLines = 2)
+                // 与输入框同在对话框的组合里，等它挂上 focusRequester 后再要焦点
+                LaunchedEffect(Unit) { focus.requestFocus() }
+                note?.let { Hint(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton({
+                val (candidates, tooLarge) = parseDiff(Native.learnDiff(before, text))
+                note = when {
+                    candidates.isNotEmpty() -> null
+                    tooLarge -> "这句改动太大，建议手动加一条"
+                    else -> "这句话没有值得记的改动"
+                }
+                if (candidates.isNotEmpty()) onPick(Correcting.Pick(candidates, tooLarge))
+            }) { Text("确定") }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun CorrectionPickDialog(pick: Correcting.Pick, onDismiss: () -> Unit, onConfirm: (List<LearnCandidate>) -> Unit) {
+    val checked = remember { mutableStateListOf<Boolean>().apply { addAll(pick.candidates.map { true }) } }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("记住这些替换？") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                pick.candidates.forEachIndexed { i, c ->
+                    Row(Modifier.fillMaxWidth().clickable { checked[i] = !checked[i] }, verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked[i], null)
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("${c.from} → ${c.to}")
+                            val notes = listOfNotNull(
+                                "删除：以后上屏时去掉这个词".takeIf { c.to.isEmpty() },
+                                "该词在原句出现了 ${c.occurrences} 次，以后每处都会换".takeIf { c.occurrences > 1 },
+                            )
+                            if (notes.isNotEmpty()) Hint(notes.joinToString("；"))
+                        }
+                    }
+                }
+                if (pick.tooLarge) Hint("另有改动太长没列出，建议手动加一条")
+                Hint("记住后在「上屏 → 自定义替换」里标着「学到」，随时可以撤销")
+            }
+        },
+        confirmButton = {
+            TextButton({ onConfirm(pick.candidates.filterIndexed { i, _ -> checked[i] }) }, enabled = checked.any { it }) { Text("记住") }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("取消") } },
+    )
 }
 
 /**

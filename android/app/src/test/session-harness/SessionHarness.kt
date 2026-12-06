@@ -22,6 +22,7 @@ private class Fixture(configure: () -> Unit = {}) {
         TestClock.reset()
         Native.reset()
         Typer.updates.clear()
+        VoiceService.resetCorrectable()
         App.prefs = Prefs(Context()).apply {
             channel = null
             streaming = false
@@ -926,6 +927,189 @@ fun main() {
         }
         f.emit(Channel.A, Native.PARTIAL, "恩锁")
         equal(listOf("Enso"), Typer.updates.distinct())
+    }
+
+    test("纠正学习：上屏的那句记进最近记录，改好后学到的规则让下一句直接上屏正确词") {
+        val f = Fixture { App.prefs.channel = Channel.A }
+        check(App.prefs.learnFromCorrections)
+        f.final(Channel.A, "我用恩锁识别。")
+        equal(listOf("我用恩锁识别。"), f.svc.inserted)
+        val r = Native.records.single()
+        equal("我用恩锁识别。", r.text)
+        equal("", r.json)
+        equal("test.app", r.packageName)
+        // 设置页「纠正刚才那句」：带出最近一句，用户改好后比对，勾选的候选标成 learned 并进词表
+        val before = Native.learnLatest(App.prefs.recentInsertions, r.at)
+        equal("我用恩锁识别。", before)
+        val diff = Native.learnDiff(before, "我用Enso识别。")
+        val (from, to) = Regex("\"from\":\"([^\"]*)\",\"to\":\"([^\"]*)\"").find(diff)!!.destructured
+        check(Corrections.learn(Context(), """[{"from":"$from","to":"$to","source":"learned"}]"""))
+        equal("" to """[{"from":"恩锁","to":"Enso","source":"learned"}]""", Native.adds.single())
+
+        val learned = App.prefs.replacements
+        val g = Fixture {
+            App.prefs.channel = Channel.A
+            App.prefs.replacements = learned
+        }
+        g.final(Channel.A, "我用恩锁识别。")
+        equal(listOf("我用Enso识别。"), g.svc.inserted)
+        equal(listOf("我用Enso识别。"), Native.records.map { it.text })
+    }
+
+    test("纠正学习：关掉开关、没写进输入框、边说边上屏的中间结果都不记") {
+        val off = Fixture {
+            App.prefs.channel = Channel.A
+            App.prefs.learnFromCorrections = false
+        }
+        off.final(Channel.A, "你好。")
+        equal(listOf("你好。"), off.svc.inserted)
+        check(Native.records.isEmpty())
+        equal("", App.prefs.recentInsertions)
+
+        val missed = Fixture { App.prefs.channel = Channel.A }
+        missed.svc.insertOk = false
+        missed.final(Channel.A, "你好。")
+        equal(listOf("你好。"), missed.svc.inserted)
+        check(Native.records.isEmpty())
+        equal("", App.prefs.recentInsertions)
+
+        val streaming = Fixture {
+            App.prefs.channel = Channel.A
+            App.prefs.streaming = true
+        }
+        streaming.emit(Channel.A, Native.PARTIAL, "你")
+        streaming.emit(Channel.A, Native.PARTIAL, "你好")
+        check(Native.records.isEmpty())
+        streaming.final(Channel.A, "你好。")
+        equal(listOf("你好。"), Native.records.map { it.text })
+    }
+
+    test("纠正学习：候选上屏与超时保留的文字同样记下") {
+        val f = Fixture()
+        f.completePair()
+        f.session.choose(1)
+        equal(listOf("b"), f.svc.inserted)
+        equal(listOf("b"), Native.records.map { it.text })
+
+        val g = Fixture { App.prefs.channel = Channel.A }
+        g.emit(Channel.A, Native.PARTIAL, "你好")
+        g.session.end()
+        TestClock.advance(15_000)
+        equal(listOf("你好"), g.svc.inserted)
+        equal(listOf("你好"), Native.records.map { it.text })
+    }
+
+    test("纠正学习：上屏记录过期后纠正入口不可用，但已学到的规则仍在、仍生效") {
+        val f = Fixture { App.prefs.channel = Channel.A }
+        f.final(Channel.A, "我用恩锁识别。")
+        val at = Native.records.single().at
+        val before = Native.learnLatest(App.prefs.recentInsertions, at)
+        equal("我用恩锁识别。", before)
+        val diff = Native.learnDiff(before, "我用Enso识别。")
+        val (from, to) = Regex("\"from\":\"([^\"]*)\",\"to\":\"([^\"]*)\"").find(diff)!!.destructured
+        check(Corrections.learn(Context(), """[{"from":"$from","to":"$to","source":"learned"}]"""))
+        val learned = """[{"from":"恩锁","to":"Enso","source":"learned"}]"""
+        equal(learned, App.prefs.replacements)
+
+        // 24 小时整仍算新鲜，多一秒就过期：设置页拿到空串，显示「还没有记录」、纠正按钮不可点
+        equal("我用恩锁识别。", Native.learnLatest(App.prefs.recentInsertions, at + 24 * 60 * 60))
+        equal("", Native.learnLatest(App.prefs.recentInsertions, at + 24 * 60 * 60 + 1))
+        equal(learned, App.prefs.replacements)
+
+        // 词表只在本机这份 prefs 里，不随上屏记录过期；同一份 prefs 上再说一遍原句，上屏的已是正确词
+        f.session.holdStart()
+        Native.listeners.getValue(f.session.rows.single().handle)(Native.FINAL, "我用恩锁识别。")
+        TestClock.advance(0)
+        equal(listOf("我用恩锁识别。", "我用Enso识别。"), f.svc.inserted)
+        equal(learned, App.prefs.replacements)
+    }
+
+    test("纠正通知：真正上屏的一句发出一条「刚才上屏」通知，带的就是上屏的那句") {
+        val f = Fixture {
+            App.prefs.channel = Channel.A
+            App.prefs.replacements = """[{"from":"恩锁","to":"Enso"}]"""
+        }
+        f.final(Channel.A, "我用恩锁识别。")
+        equal(listOf("我用Enso识别。"), f.svc.inserted)
+        equal(listOf("我用Enso识别。"), VoiceService.correctablePosts)
+        equal("我用Enso识别。", VoiceService.correctableShown)
+
+        val g = Fixture()
+        g.completePair()
+        g.session.choose(1)
+        equal(listOf("b"), VoiceService.correctablePosts)
+    }
+
+    test("纠正通知：关掉学习、单条没写进输入框、候选没写进输入框都不发") {
+        val off = Fixture {
+            App.prefs.channel = Channel.A
+            App.prefs.learnFromCorrections = false
+        }
+        off.final(Channel.A, "你好。")
+        equal(listOf("你好。"), off.svc.inserted)
+        check(VoiceService.correctablePosts.isEmpty())
+
+        val missed = Fixture { App.prefs.channel = Channel.A }
+        missed.svc.insertOk = false
+        missed.final(Channel.A, "你好。")
+        equal(listOf("你好。"), missed.svc.inserted)
+        check(VoiceService.correctablePosts.isEmpty())
+
+        val picked = Fixture()
+        picked.svc.insertOk = false
+        picked.completePair()
+        picked.session.choose(0)
+        equal(listOf("a"), picked.svc.inserted)
+        check(VoiceService.correctablePosts.isEmpty())
+        equal(null, VoiceService.correctableShown)
+    }
+
+    test("纠正通知：边说边上屏的中间结果不发，定稿只发一条") {
+        val f = Fixture {
+            App.prefs.channel = Channel.A
+            App.prefs.streaming = true
+        }
+        f.emit(Channel.A, Native.PARTIAL, "你")
+        f.emit(Channel.A, Native.PARTIAL, "你好")
+        equal(listOf("你", "你好"), Typer.updates)
+        check(VoiceService.correctablePosts.isEmpty())
+        f.final(Channel.A, "你好。")
+        equal(listOf("你好。"), VoiceService.correctablePosts)
+    }
+
+    test("纠正通知：学到规则后撤回；JNI 出错时词表和通知都不动") {
+        val f = Fixture { App.prefs.channel = Channel.A }
+        f.final(Channel.A, "我用恩锁识别。")
+        equal("我用恩锁识别。", VoiceService.correctableShown)
+        Native.learnAddFails = true
+        check(!Corrections.learn(Context(), """[{"from":"恩锁","to":"Enso","source":"learned"}]"""))
+        equal("", App.prefs.replacements)
+        equal("我用恩锁识别。", VoiceService.correctableShown)
+        Native.learnAddFails = false
+        check(Corrections.learn(Context(), """[{"from":"恩锁","to":"Enso","source":"learned"}]"""))
+        equal("""[{"from":"恩锁","to":"Enso","source":"learned"}]""", App.prefs.replacements)
+        equal(null, VoiceService.correctableShown)
+        equal(1, VoiceService.correctablePosts.size)
+    }
+
+    test("纠正通知：清除最近上屏记录、关掉学习都撤回，重新打开也不补发") {
+        val f = Fixture { App.prefs.channel = Channel.A }
+        f.final(Channel.A, "你好。")
+        check(App.prefs.recentInsertions.isNotEmpty())
+        Corrections.clear(Context())
+        equal("", App.prefs.recentInsertions)
+        equal(null, VoiceService.correctableShown)
+
+        val g = Fixture { App.prefs.channel = Channel.A }
+        g.final(Channel.A, "你好。")
+        equal("你好。", VoiceService.correctableShown)
+        Corrections.setLearning(Context(), false)
+        check(!App.prefs.learnFromCorrections)
+        equal(null, VoiceService.correctableShown)
+        Corrections.setLearning(Context(), true)
+        check(App.prefs.learnFromCorrections)
+        equal(null, VoiceService.correctableShown)
+        equal(listOf("你好。"), VoiceService.correctablePosts)
     }
 
     println("$passed deterministic Session tests passed (real Session.kt; Android/Native fakes).")

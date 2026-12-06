@@ -114,6 +114,16 @@ class Prefs(ctx: Context) {
         get() = sp.getString("replacements", "") ?: ""
         set(v) = sp.edit().putString("replacements", v).apply()
 
+    /** 从我的纠正中学习；默认开，关闭后不再记录上屏原文 */
+    var learnFromCorrections: Boolean
+        get() = sp.getBoolean("learnFromCorrections", true)
+        set(v) = sp.edit().putBoolean("learnFromCorrections", v).apply()
+
+    /** 最近上屏记录（core learn::RecentInsertions 的 JSON 数组，最新在前），只存本机，供「纠正刚才那句」取用 */
+    var recentInsertions: String
+        get() = sp.getString("recentInsertions", "") ?: ""
+        set(v) = sp.edit().putString("recentInsertions", v).apply()
+
     /** 多渠道候选：点一条上屏并发送，长按只上屏；旧的 Jev 自动发送开关已合并到本开关（未写过 pickSend 时回退读旧值） */
     var pickSend: Boolean
         get() = if (sp.contains("pickSend")) sp.getBoolean("pickSend", false) else sp.getBoolean("jevSend", false)

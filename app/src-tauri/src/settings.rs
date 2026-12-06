@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use voicekey_core::account::Login;
+use voicekey_core::learn::RecentInsertions;
 use voicekey_core::lexicon::{self, Rule};
 use voicekey_core::util::{data_file, PunctuationMode};
 
@@ -181,6 +182,12 @@ pub struct Settings {
     /// 个人词表：上屏前把「错词」换成「正确词」，先替换再按标点档清理。
     /// 只存本机 settings.json，不随任何语音识别请求外发。
     pub replacements: Vec<Rule>,
+    /// 用户在设置页贴回改好的句子时，和最近上屏的文字对比学出替换规则；默认开启。
+    /// 从不读取其他应用的输入框。
+    pub learn_from_corrections: bool,
+    /// 最近上屏的文字（新的在前，过期自动丢弃），只存本机，供「我刚才改过」对比。
+    /// 由控制器写入；设置页回写的旧表单不覆盖它，见 apply_settings_form。
+    pub recent_insertions: RecentInsertions,
     /// 旧版布尔 stripPunctuation：只读不写回，sanitize 时迁移到 punctuation_mode
     #[serde(rename = "stripPunctuation", skip_serializing)]
     legacy_strip_punctuation: Option<bool>,
@@ -223,6 +230,8 @@ impl Default for Settings {
             history_limit: HISTORY_LIMIT_DEFAULT,
             punctuation_mode: PunctuationMode::Keep,
             replacements: Vec::new(),
+            learn_from_corrections: true,
+            recent_insertions: RecentInsertions::default(),
             legacy_strip_punctuation: None,
             force_paste_without_target: false,
             copy_output: false,
@@ -247,6 +256,8 @@ impl Settings {
     pub fn apply_settings_form(&mut self, mut form: Self) {
         // 录音时设置页可能正开着：整份旧表单不能覆盖候选窗刚记住的状态。
         form.pick_panel_last_expanded = self.pick_panel_last_expanded;
+        // 上屏记录同理：设置页打开期间又上屏过，旧表单里的记录已经过时。
+        form.recent_insertions = std::mem::take(&mut self.recent_insertions);
         *self = form;
     }
 
@@ -466,6 +477,41 @@ mod tests {
         let mut over = Settings { replacements: many, ..Settings::default() };
         over.sanitize();
         assert_eq!(over.replacements.len(), lexicon::MAX_RULES);
+    }
+
+    /// 老配置没有学习相关字段：照常读出，默认开启学习、记录为空；写回再读不丢值
+    #[test]
+    fn legacy_config_without_learning_fields_defaults_on_and_round_trips() {
+        let s: Settings = serde_json::from_str(
+            r#"{"channel":"doubao","replacements":[{"from":"恩锁","to":"Enso"}]}"#,
+        )
+        .unwrap();
+        assert!(s.learn_from_corrections);
+        assert!(s.recent_insertions.is_empty());
+        assert_eq!(s.replacements, vec![Rule::new("恩锁", "Enso")]);
+
+        let mut s = Settings {
+            learn_from_corrections: false,
+            ..Settings::default()
+        };
+        s.recent_insertions.record("恩锁今天发布", 100, None);
+        s.recent_insertions.record("第二句", 200, None);
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["learnFromCorrections"], false);
+        assert!(v["recentInsertions"].is_array());
+        let back: Settings = serde_json::from_value(v).unwrap();
+        assert!(!back.learn_from_corrections);
+        assert_eq!(back.recent_insertions.len(), 2);
+        assert_eq!(back.recent_insertions.latest(200).unwrap().text, "第二句");
+    }
+
+    #[test]
+    fn an_open_settings_form_cannot_overwrite_newer_insertions() {
+        let mut s = Settings::default();
+        let old_form = s.clone();
+        s.recent_insertions.record("刚上屏", 100, None);
+        s.apply_settings_form(old_form);
+        assert_eq!(s.recent_insertions.latest(100).unwrap().text, "刚上屏");
     }
 
     #[test]

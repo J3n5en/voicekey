@@ -1,13 +1,19 @@
 package j3.voicekey
 
 import android.accessibilityservice.AccessibilityService
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
@@ -161,6 +167,34 @@ class VoiceService : AccessibilityService() {
         hud.level(v)
     }
 
+    /**
+     * 「刚才上屏」通知：点开设置页并直接打开「纠正刚才那句」，和悬浮球、候选框的手势无关。
+     * 单独的低优先级渠道、固定 id：新的一句覆盖上一条，不响、不振、不弹到屏幕上，24 小时后随记录一起过期。
+     * 没有通知权限（Android 13+ 拒绝了）时系统静默丢弃，设置页里的入口照常可用。
+     */
+    fun notifyCorrectable(text: String) {
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(NotificationChannel(CORRECT_CHANNEL, "纠正刚才那句", NotificationManager.IMPORTANCE_LOW))
+            // requestCode 与 MicService 的 0 错开：extra 不参与 PendingIntent 比对，同码会拿回对方那个
+            val open = PendingIntent.getActivity(
+                this, CORRECT_ID, Intent(this, MainActivity::class.java).putExtra(CORRECT_LAST, true), PendingIntent.FLAG_IMMUTABLE,
+            )
+            val n = Notification.Builder(this, CORRECT_CHANNEL)
+                .setSmallIcon(R.drawable.ic_mic)
+                .setContentTitle("刚才上屏：${preview(text)}")
+                .setContentText("识别错了？点这里改对，以后自动换成正确词")
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .setTimeoutAfter(24 * 60 * 60 * 1000L)
+                .build()
+            nm.notify(CORRECT_ID, n)
+        } catch (e: Exception) {
+            Log.w(TAG, "notifyCorrectable", e)
+        }
+    }
+
     override fun onKeyEvent(e: KeyEvent): Boolean {
         recorder?.let { return record(it, e) }
         if (!App.prefs.volumeKey) return false
@@ -228,12 +262,30 @@ class VoiceService : AccessibilityService() {
     companion object {
         var instance: VoiceService? = null
             private set
+        private const val TAG = "VoiceKey"
+        private const val CORRECT_CHANNEL = "correct"
+        /** MicService 的前台通知用 1 */
+        private const val CORRECT_ID = 2
+        private const val PREVIEW_CHARS = 16
         private val SEND = listOf("发送", "Send")
         private val ACTIONS = setOf(EditorInfo.IME_ACTION_SEND, EditorInfo.IME_ACTION_GO, EditorInfo.IME_ACTION_SEARCH, EditorInfo.IME_ACTION_DONE)
 
         fun enabled(ctx: Context): Boolean {
             val list = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
             return list.split(':').any { it.equals("${ctx.packageName}/${VoiceService::class.java.name}", true) }
+        }
+
+        /** 撤回「刚才上屏」通知；无障碍服务没在跑时也撤得掉，所以只要一个 Context */
+        fun cancelCorrectable(ctx: Context) {
+            runCatching { ctx.getSystemService(NotificationManager::class.java).cancel(CORRECT_ID) }
+                .onFailure { Log.w(TAG, "cancelCorrectable", it) }
+        }
+
+        /** 通知标题里的原句：空白压成一个空格，过长截断加省略号，不截出半个 emoji */
+        private fun preview(text: String): String {
+            val s = text.trim().replace(Regex("\\s+"), " ")
+            if (s.length <= PREVIEW_CHARS) return s
+            return s.take(if (s[PREVIEW_CHARS - 1].isHighSurrogate()) PREVIEW_CHARS - 1 else PREVIEW_CHARS) + "…"
         }
     }
 }
