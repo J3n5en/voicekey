@@ -164,6 +164,8 @@ pub struct Settings {
     /// 识别失败的提示音 id
     pub sound_error: String,
     pub autostart: bool,
+    /// macOS 菜单栏图标，关闭后仍可用快捷键听写。
+    pub show_tray_icon: bool,
     pub theme: String,
     /// 真正进入聆听后按相对比例压低系统输出；默认关闭，升级用户不会被突然改变系统声音。
     pub lower_system_volume: bool,
@@ -220,6 +222,7 @@ impl Default for Settings {
             sound_processing: crate::sound::DEFAULT_PROCESSING.into(),
             sound_error: crate::sound::DEFAULT_ERROR.into(),
             autostart: false,
+            show_tray_icon: true,
             theme: "system".into(),
             lower_system_volume: false,
             lower_system_volume_percent: LOWER_SYSTEM_VOLUME_PERCENT_DEFAULT,
@@ -342,6 +345,19 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_icon_defaults_to_visible_and_preserves_hidden_setting() {
+        let old: Settings = serde_json::from_str(r#"{"channel":"doubao"}"#).unwrap();
+        assert!(Settings::default().show_tray_icon);
+        assert!(old.show_tray_icon);
+
+        let hidden: Settings = serde_json::from_str(r#"{"showTrayIcon":false}"#).unwrap();
+        let saved = serde_json::to_value(hidden).unwrap();
+        assert_eq!(saved["showTrayIcon"], false);
+        let restored: Settings = serde_json::from_value(saved).unwrap();
+        assert!(!restored.show_tray_icon);
+    }
 
     #[test]
     fn new_and_upgraded_installs_start_expanded() {

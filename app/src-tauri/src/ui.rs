@@ -370,7 +370,11 @@ pub fn build_tray<R: Runtime>(app: &AppHandle<R>, s: &Settings) -> tauri::Result
     if let Some(i) = tray_icon(app) {
         b = b.icon(i);
     }
-    b.build(app)?;
+    let _tray = b.build(app)?;
+    #[cfg(target_os = "macos")]
+    if !s.show_tray_icon {
+        _tray.set_visible(false)?;
+    }
     Ok(())
 }
 
@@ -378,6 +382,18 @@ pub fn refresh_tray<R: Runtime>(app: &AppHandle<R>, s: &Settings, paused: bool) 
     if let (Some(t), Ok(m)) = (app.tray_by_id("main"), tray_menu(app, s, paused)) {
         let _ = t.set_menu(Some(m));
     }
+}
+
+#[cfg(target_os = "macos")]
+pub fn sync_tray_visibility<R: Runtime>(app: &AppHandle<R>) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(tray) = handle.tray_by_id("main") {
+            // 在主线程读取最新值，避免较早排队的设置更新覆盖当前选择。
+            let visible = handle.state::<AppState>().settings.read().unwrap().show_tray_icon;
+            let _ = tray.set_visible(visible);
+        }
+    });
 }
 
 /// macOS：候选面板换成不激活应用的 NSPanel。需要接收按键时（安全输入）成为 key window，

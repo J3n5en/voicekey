@@ -45,7 +45,7 @@ export interface Settings {
   liveText: boolean; mic: string; multi: Channel[]; lastPick: Channel | null; pickCounts: Partial<Record<Channel, number>>;
   pickPanelStart: "remember" | "collapsed" | "expanded";
   soundEnabled: boolean; soundStart: string; soundProcessing: string; soundError: string;
-  autostart: boolean; theme: string; lowerSystemVolume: boolean; lowerSystemVolumePercent: number; onboarded: boolean;
+  autostart: boolean; showTrayIcon: boolean; theme: string; lowerSystemVolume: boolean; lowerSystemVolumePercent: number; onboarded: boolean;
   jev: JevConfig; llm: LlmConfig; historyEnabled: boolean; historyLimit: number; punctuationMode: "keep" | "trailing" | "strip";
   forcePasteWithoutTarget: boolean; copyOutput: boolean; replacements: Rule[];
   learnFromCorrections: boolean; recentInsertions: Insertion[];
