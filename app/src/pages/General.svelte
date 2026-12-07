@@ -23,6 +23,12 @@
     <div class="lbl">开机自动启动</div>
     <button class="sw" class:on={s.autostart} onclick={() => save({ autostart: !s.autostart })} aria-label="开机自动启动"></button>
   </div>
+  {#if info.platform === "mac"}
+    <div class="row">
+      <div class="lbl">显示菜单栏图标<small id="tray-visibility-help">隐藏后仍可用快捷键听写，从访达再次打开 VoiceKey 即可回到设置。</small></div>
+      <button class="sw" class:on={s.showTrayIcon} onclick={() => save({ showTrayIcon: !s.showTrayIcon })} role="switch" aria-checked={s.showTrayIcon} aria-label="显示菜单栏图标" aria-describedby="tray-visibility-help"></button>
+    </div>
+  {/if}
   <div class="row">
     <div class="lbl">界面外观</div>
     <div class="segc">

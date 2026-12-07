@@ -38,6 +38,8 @@ fn apply<R: Runtime>(app: &AppHandle<R>, s: &Settings) {
         c.tap = s.tap_shortcut.clone();
     }
     ui::refresh_tray(app, s, st.hk.paused.load(Ordering::Relaxed));
+    #[cfg(target_os = "macos")]
+    ui::sync_tray_visibility(app);
     ui::sync_pick(app, s.channel == Channel::All);
     let al = app.autolaunch();
     if al.is_enabled().unwrap_or(false) != s.autostart {
