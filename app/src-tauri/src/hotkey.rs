@@ -134,7 +134,11 @@ pub fn start(shared: Arc<Shared>, tx: UnboundedSender<HotEvent>) {
 
 fn handle(sh: &Shared, st: &Arc<Mutex<State>>, tx: &UnboundedSender<HotEvent>, e: &KeyEvent) -> bool {
     if sh.capture(tx, e) { return true; }
-    if e.kind == KeyKind::Down && sh.picking.load(Ordering::Relaxed) {
+    let cfg = sh.config.read().unwrap();
+    let mut s = st.lock().unwrap();
+    // 修饰键先松开后，普通键仍可能自动重复，直到该键抬起。
+    let swallowed_repeat = e.repeat && s.swallowed_code == Some(e.code);
+    if e.kind == KeyKind::Down && !swallowed_repeat && sh.picking.load(Ordering::Relaxed) {
         if let Some(k) = picking_key(e) {
             let _ = tx.send(HotEvent::Pick(k));
             return true;
@@ -143,14 +147,13 @@ fn handle(sh: &Shared, st: &Arc<Mutex<State>>, tx: &UnboundedSender<HotEvent>, e
     if sh.paused.load(Ordering::Relaxed) {
         return false;
     }
-    let cfg = sh.config.read().unwrap();
-    let mut s = st.lock().unwrap();
     if let Some(c) = cfg.chord.as_ref() {
         if chord(c, &mut s, st, tx, e) {
             return true;
         }
     }
     match e.kind {
+        KeyKind::Down if swallowed_repeat => true,
         KeyKind::Down => {
             if pf::special(e.code) == Some(Special::Escape) && !e.repeat {
                 let _ = tx.send(HotEvent::Escape);
@@ -617,6 +620,43 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(HotEvent::LongPress)));
         step(ev(KeyKind::Modifier(false), alt, cflag));
         assert!(matches!(rx.try_recv(), Ok(HotEvent::Release)));
+    }
+
+    #[test]
+    fn hold_chord_swallows_tab_until_key_up_in_either_release_order() {
+        let alt = mod_code(pf::ALT);
+        let tab = (0..256).find(|&c| pf::special(c) == Some(Special::Tab)).unwrap();
+        let sh = Shared::default();
+        sh.config.write().unwrap().set_hold(&[alt, tab]);
+        let st = Arc::new(Mutex::new(State::default()));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let step = |e: KeyEvent| handle(&sh, &st, &tx, &e);
+
+        for alt_first in [true, false] {
+            step(ev(KeyKind::Modifier(true), alt, pf::ALT));
+            assert!(step(ev(KeyKind::Down, tab, pf::ALT)));
+            assert!(matches!(rx.try_recv(), Ok(HotEvent::Press)));
+            std::thread::sleep(THRESHOLD + Duration::from_millis(100));
+            assert!(matches!(rx.try_recv(), Ok(HotEvent::LongPress)));
+            if alt_first {
+                step(ev(KeyKind::Modifier(false), alt, 0));
+                assert!(matches!(rx.try_recv(), Ok(HotEvent::Release)));
+                for picking in [false, true] {
+                    sh.picking.store(picking, Ordering::Relaxed);
+                    assert!(step(KeyEvent { repeat: true, ..ev(KeyKind::Down, tab, 0) }));
+                }
+                sh.picking.store(false, Ordering::Relaxed);
+                assert!(step(ev(KeyKind::Up, tab, 0)));
+            } else {
+                assert!(step(ev(KeyKind::Up, tab, pf::ALT)));
+                assert!(matches!(rx.try_recv(), Ok(HotEvent::Release)));
+                step(ev(KeyKind::Modifier(false), alt, 0));
+            }
+            assert!(rx.try_recv().is_err());
+            assert!(!step(ev(KeyKind::Down, tab, 0)));
+            assert!(!step(KeyEvent { repeat: true, ..ev(KeyKind::Down, tab, 0) }));
+            assert!(!step(ev(KeyKind::Up, tab, 0)));
+        }
     }
 
     #[test]
